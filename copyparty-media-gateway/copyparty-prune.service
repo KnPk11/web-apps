@@ -1,0 +1,8 @@
+[Unit]
+Description=Prune Copyparty media files older than 24 hours
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/copyparty-prune.sh

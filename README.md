@@ -6,11 +6,12 @@ A repository showcasing lightweight, high-performance, vibe-coded web applicatio
 
 ```text
 web-apps/
-├── homelab-dashboard/    # Real-time Homelab Command Center (Reddit, GitHub, YouTube feeds)
-├── night-time/           # Calm static video & portal for quiet hours (youtube-nocookie)
-├── nvidia-model-bench/   # Real-time NVIDIA Build / NIM API LLM latency & TPS benchmark
-├── story-cards/          # Unhinged interactive stories feed with AI LLM moderation & reviews
-└── system-usage-stats/   # Real-time system telemetry & resource dashboard
+├── copyparty-media-gateway/  # Self-hosted Copyparty media gateway, FFmpeg hooks & custom web UI
+├── homelab-dashboard/        # Real-time Homelab Command Center (Reddit, GitHub, YouTube feeds)
+├── night-time/               # Calm static video & portal for quiet hours (youtube-nocookie)
+├── nvidia-model-bench/       # Real-time NVIDIA Build / NIM API LLM latency & TPS benchmark
+├── story-cards/              # Unhinged interactive stories feed with AI LLM moderation & reviews
+└── system-usage-stats/       # Real-time system telemetry & resource dashboard
 ```
 
 ## Architecture & Security Guidelines
@@ -24,7 +25,18 @@ web-apps/
 
 ## Included Applications
 
-### 1. Homelab Command Center (`homelab-dashboard/`)
+### 1. Copyparty Media Gateway (`copyparty-media-gateway/`)
+* **Tech Stack**: Copyparty, Bash, Python 3, FFmpeg, Vanilla JavaScript, SQLite (`up2k.db`), Systemd.
+* **Features**:
+  * On-demand FFmpeg post-upload hooks for instant audio-only MP4 remuxing, universal H.264 cover + AAC-LC MP4 conversion, lossless H.264 MKV/MOV faststart remuxing, and parallel multi-track MP3 mix stitching with ID3 star-rating filtering and hour-splitting.
+  * Injected custom web UI (`custom_ui.html`) adding upload mode toggles, right-click conversion/stitching menus, live job progress tracking, and owner-only retention/quality controls.
+  * Works with any client that consumes direct HTTP/HTTPS media URLs (browsers, mobile players, smart TVs, game/social media players such as VRChat/Unity/AVPro).
+  * Reverse-proxy IdP authentication split (`owner` vs IP-scoped `pub` deletes) and enforced folder retention policies.
+* **Setup**: See [`copyparty-media-gateway/README.md`](copyparty-media-gateway/README.md)
+
+---
+
+### 2. Homelab Command Center (`homelab-dashboard/`)
 * **Tech Stack**: FastAPI (Python), React 19, TypeScript, Vite, Lucide Icons.
 * **Features**:
   * Live Reddit trends feed (`r/homelab`) with fallback resilience.
@@ -35,7 +47,7 @@ web-apps/
 
 ---
 
-### 2. Night-Time (`night-time/`)
+### 3. Night-Time (`night-time/`)
 * **Tech Stack**: HTML5, Vanilla JavaScript, HSL Dark Glassmorphic CSS, `youtube-nocookie` embeds.
 * **Features**:
   * Quiet-hours ambient portal with curated video categories (*Homelab & Infra*, *Documentaries*, *Late Night Code*, *Ambient & Chill*).
@@ -45,7 +57,7 @@ web-apps/
 
 ---
 
-### 3. NVIDIA Model Responsiveness Benchmark (`nvidia-model-bench/`)
+### 4. NVIDIA Model Responsiveness Benchmark (`nvidia-model-bench/`)
 * **Tech Stack**: Python (`http.server`, `concurrent.futures`), Vanilla JavaScript, CSS HSL design system, SOPS secrets management.
 * **Features**:
   * Live concurrency probing of NVIDIA Build / NIM endpoints (TTFT - Time To First Token, TPS - Tokens Per Second, total latency).
@@ -56,7 +68,7 @@ web-apps/
 
 ---
 
-### 4. Story Cards (`story-cards/`)
+### 5. Story Cards (`story-cards/`)
 * **Tech Stack**: Python (`http.server`, `sqlite3`), Vanilla JS, HTML5, LLM API integration, SOPS secrets management.
 * **Features**:
   * Interactive story submissions, voting, and comments.
@@ -66,7 +78,7 @@ web-apps/
 
 ---
 
-### 5. System Usage Stats (`system-usage-stats/`)
+### 6. System Usage Stats (`system-usage-stats/`)
 * **Tech Stack**: Python (`psutil`, `http.server`), Vanilla JavaScript, HTML5 Canvas, HSL Glassmorphism CSS.
 * **Features**:
   * Real-time telemetry: CPU utilisation, per-core metrics, virtual & swap memory, disk partitions, load average, system uptime.

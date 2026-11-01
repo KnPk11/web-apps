@@ -1,0 +1,652 @@
+<style>
+/* Table Row Convert Button */
+.cparty-vrc-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 10px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-family: inherit;
+    font-weight: 600;
+    line-height: 1.4;
+    color: #ffffff;
+    background: #1d4ed8;
+    border: 1px solid #60a5fa;
+    border-radius: 4px;
+    cursor: pointer;
+    vertical-align: middle;
+    white-space: nowrap;
+    text-decoration: none;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.25);
+    transition: background 0.15s ease, transform 0.1s ease;
+}
+.cparty-vrc-btn:hover {
+    background: #2563eb;
+    border-color: #93c5fd;
+    transform: translateY(-1px);
+}
+.cparty-vrc-btn:active {
+    transform: translateY(0);
+}
+.cparty-vrc-btn.vrc-working {
+    background: #b45309;
+    border-color: #fbbf24;
+    cursor: wait;
+    pointer-events: none;
+}
+
+/* Upload Prompt Modal Box */
+#vrc_prompt_box {
+    margin: 12px 0 8px 0;
+    padding: 10px 14px;
+    background: rgba(30, 58, 95, 0.5);
+    border: 1px solid #3b82f6;
+    border-radius: 6px;
+    text-align: left;
+    box-sizing: border-box;
+}
+#vrc_prompt_box label.vrc-main-label {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 600;
+    color: #93c5fd;
+    font-size: 13px;
+    user-select: none;
+}
+#vrc_prompt_box label.vrc-sub-label {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: normal;
+    color: #cbd5e1;
+    font-size: 12px;
+    user-select: none;
+}
+#vrc_prompt_box input[type="checkbox"] {
+    width: 17px;
+    height: 17px;
+    cursor: pointer;
+    margin: 0;
+    flex-shrink: 0;
+}
+
+/* Up2k Upload Area Bar */
+#u2_vrc_bar {
+    margin: 8px auto 12px auto;
+    max-width: 520px;
+    padding: 8px 14px;
+    background: rgba(30, 58, 95, 0.45);
+    border: 1px solid #3b82f6;
+    border-radius: 6px;
+    text-align: left;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+#u2_vrc_bar label.vrc-main-label {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    color: #93c5fd;
+    font-size: 13px;
+    user-select: none;
+}
+#u2_vrc_bar label.vrc-sub-label {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #cbd5e1;
+    margin-left: 24px;
+    user-select: none;
+}
+#u2_vrc_bar input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+    margin: 0;
+    flex-shrink: 0;
+}
+
+/* Basic Upload Box */
+#bup_vrc_bar {
+    margin: 10px 0;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+#bup_vrc_bar label.vrc-main-label {
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    color: #93c5fd;
+    font-size: 13px;
+    user-select: none;
+}
+#bup_vrc_bar label.vrc-sub-label {
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #cbd5e1;
+    margin-left: 24px;
+    user-select: none;
+}
+#bup_vrc_bar input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+    margin: 0;
+    flex-shrink: 0;
+}
+
+/* Context Menu Item */
+#rcm #rvrc {
+    display: block;
+    color: #93c5fd;
+    font-weight: bold;
+}
+#rcm #rvrc:hover {
+    background: #1e3a5f;
+    color: #ffffff;
+}
+#rcm #rvrc.hide {
+    display: none;
+}
+</style>
+<script nonce="{{ js_nonce }}">
+(function() {
+    var AUDIO_EXTS = ["mp3", "wav", "aac", "m4a", "flac", "ogg", "opus", "wma", "alac", "aiff"];
+    var AUDIO_REGEX = new RegExp("\\.(" + AUDIO_EXTS.join("|") + ")$", "i");
+    var pendingTranscodes = {};
+
+    function isAudio(name) {
+        if (!name) return false;
+        var clean = decodeURIComponent(name).split("?")[0].split("#")[0];
+        return AUDIO_REGEX.test(clean);
+    }
+
+    function getPref() {
+        try {
+            return localStorage.getItem("vrc_auto_transcode") !== "false";
+        } catch (e) {
+            return true;
+        }
+    }
+
+    function getFastPref() {
+        try {
+            return localStorage.getItem("vrc_fast_encode") !== "false";
+        } catch (e) {
+            return true;
+        }
+    }
+
+    function setPref(val) {
+        try {
+            localStorage.setItem("vrc_auto_transcode", val ? "true" : "false");
+        } catch (e) {}
+        syncCheckboxes();
+    }
+
+    function setFastPref(val) {
+        try {
+            localStorage.setItem("vrc_fast_encode", val ? "true" : "false");
+        } catch (e) {}
+        syncCheckboxes();
+    }
+
+    function syncCheckboxes() {
+        var autoVal = getPref();
+        var fastVal = getFastPref();
+
+        var mainCbs = document.querySelectorAll("#vrc_prompt_cb, #u2_vrc_cb, #bup_vrc_cb");
+        for (var i = 0; i < mainCbs.length; i++) {
+            mainCbs[i].checked = autoVal;
+        }
+
+        var fastCbs = document.querySelectorAll("#vrc_prompt_fast_cb, #u2_vrc_fast_cb, #bup_vrc_fast_cb");
+        for (var j = 0; j < fastCbs.length; j++) {
+            fastCbs[j].checked = fastVal;
+            fastCbs[j].disabled = !autoVal;
+            if (fastCbs[j].parentElement) {
+                fastCbs[j].parentElement.style.opacity = autoVal ? "1" : "0.5";
+            }
+        }
+    }
+
+    function getRelativePath(fileName) {
+        var pwd = (typeof get_evpath === "function" ? get_evpath() : location.pathname);
+        var cleanPwd = decodeURIComponent(pwd).replace(/\/+/g, "/").replace(/^\//, "");
+        if (cleanPwd && !cleanPwd.endsWith("/")) cleanPwd += "/";
+        var cleanFile = decodeURIComponent(fileName).split("?")[0].split("#")[0].replace(/^\//, "");
+        if (cleanPwd && cleanFile.indexOf(cleanPwd) === 0) {
+            return cleanFile;
+        }
+        return (cleanPwd || "") + cleanFile;
+    }
+
+    function triggerTranscode(fullRelPath, displayName, btnElement) {
+        var cleanPath = fullRelPath.replace(/^\//, "");
+        var shortName = displayName || cleanPath.split("/").pop();
+        var targetMp4 = cleanPath.replace(/\.[^/.]+$/, ".mp4");
+        var isFast = getFastPref();
+        var cmd = isFast ? "convert-fast:" : "convert:";
+
+        if (btnElement) {
+            btnElement.classList.add("vrc-working");
+            btnElement.innerHTML = "⏳ Converting...";
+        }
+
+        if (typeof toast !== "undefined") {
+            if (isFast) {
+                toast.ok(10, '⚡ Creating fast VRChat stream for "' + shortName + '" (Quest AAC in background)...');
+            } else {
+                toast.ok(10, '🎬 Converting "' + shortName + '" to Quest-compatible VRChat MP4...');
+            }
+        }
+
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", "/?smsg=" + cmd + encodeURIComponent(cleanPath), true);
+        xhr.onload = function() {
+            var attempts = 0;
+            var maxAttempts = 60; // 60 * 2s = 2 minutes timeout
+            var pollTimer = setInterval(function() {
+                attempts++;
+                var checkXhr = new XMLHttpRequest();
+                checkXhr.open("HEAD", "/" + encodeURI(targetMp4) + "?t=" + Date.now(), true);
+                checkXhr.onload = function() {
+                    if (checkXhr.status === 200) {
+                        clearInterval(pollTimer);
+                        if (typeof toast !== "undefined") {
+                            if (isFast) {
+                                toast.ok(7, '⚡ "' + shortName + '" ready for PCVR! Quest-compatible AAC stream encoding in background...');
+                            } else {
+                                toast.ok(6, '✅ "' + shortName + '" ready for VRChat! Original audio deleted.');
+                            }
+                        }
+                        setTimeout(function() {
+                            if (typeof treectl !== "undefined" && treectl.goto) {
+                                treectl.goto();
+                            } else {
+                                location.reload();
+                            }
+                        }, 1000);
+                    } else if (attempts >= maxAttempts) {
+                        clearInterval(pollTimer);
+                        if (btnElement) {
+                            btnElement.classList.remove("vrc-working");
+                            btnElement.innerHTML = "🎬 VRChat MP4";
+                        }
+                        if (typeof toast !== "undefined") {
+                            toast.err(6, "Transcoding took longer than expected. Please refresh list shortly.");
+                        }
+                    }
+                };
+                checkXhr.onerror = function() {
+                    if (attempts >= maxAttempts) {
+                        clearInterval(pollTimer);
+                        if (btnElement) {
+                            btnElement.classList.remove("vrc-working");
+                            btnElement.innerHTML = "🎬 VRChat MP4";
+                        }
+                    }
+                };
+                checkXhr.send();
+            }, 2000);
+        };
+        xhr.onerror = function() {
+            if (btnElement) {
+                btnElement.classList.remove("vrc-working");
+                btnElement.innerHTML = "🎬 VRChat MP4";
+            }
+            if (typeof toast !== "undefined") {
+                toast.err(5, 'Failed to start transcoding for "' + shortName + '"');
+            }
+        };
+        xhr.send();
+    }
+
+    function watchAndTranscodeBatch(audioFiles) {
+        if (!audioFiles || !audioFiles.length) return;
+        var pwd = (typeof get_evpath === "function" ? get_evpath() : location.pathname);
+        var cleanPwd = decodeURIComponent(pwd).replace(/\/+/g, "/").replace(/^\//, "");
+        if (cleanPwd && !cleanPwd.endsWith("/")) cleanPwd += "/";
+
+        audioFiles.forEach(function(fn) {
+            var fullPath = (cleanPwd || "") + fn.replace(/^\//, "");
+            pendingTranscodes[fullPath] = { fn: fn, addedAt: Date.now() };
+
+            var attempts = 0;
+            var maxWatchAttempts = 120; // 2 minutes to wait for upload finish
+            var watchTimer = setInterval(function() {
+                attempts++;
+                if (!pendingTranscodes[fullPath]) {
+                    clearInterval(watchTimer);
+                    return;
+                }
+                var checkXhr = new XMLHttpRequest();
+                checkXhr.open("HEAD", "/" + encodeURI(fullPath) + "?t=" + Date.now(), true);
+                checkXhr.onload = function() {
+                    if (checkXhr.status === 200) {
+                        clearInterval(watchTimer);
+                        delete pendingTranscodes[fullPath];
+                        triggerTranscode(fullPath, fn, null);
+                    } else if (attempts >= maxWatchAttempts) {
+                        clearInterval(watchTimer);
+                        delete pendingTranscodes[fullPath];
+                    }
+                };
+                checkXhr.onerror = function() {
+                    if (attempts >= maxWatchAttempts) {
+                        clearInterval(watchTimer);
+                        delete pendingTranscodes[fullPath];
+                    }
+                };
+                checkXhr.send();
+            }, 1000);
+        });
+    }
+
+    // 1. Hook Upload Modal Prompt (modal.confirm)
+    function setupModalHook() {
+        if (typeof modal === "undefined" || !modal.confirm || modal._vrc_hooked) return;
+        modal._vrc_hooked = true;
+        var origConfirm = modal.confirm;
+        modal.confirm = function(html, cok, cng, fun, btns) {
+            var hasAudio = /<li>[^<]+\.(mp3|wav|aac|m4a|flac|ogg|opus|wma|alac|aiff)<\/li>/i.test(html);
+            if (hasAudio || (html.indexOf("<ul>") !== -1 && html.indexOf("<li>") !== -1)) {
+                var autoChecked = getPref() ? " checked" : "";
+                var fastChecked = getFastPref() ? " checked" : "";
+                var fastDisabled = !getPref() ? " disabled" : "";
+                var fastOpacity = getPref() ? "1" : "0.5";
+
+                var tickboxHtml = '<div id="vrc_prompt_box">' +
+                    '<label class="vrc-main-label">' +
+                    '<input type="checkbox" id="vrc_prompt_cb"' + autoChecked + '> ' +
+                    '<span>🎬 <strong>Convert audio to VRChat MP4</strong> (auto-delete original)</span>' +
+                    '</label>' +
+                    '<div id="vrc_prompt_fast_wrap" style="margin-top: 6px; margin-left: 26px;">' +
+                    '<label class="vrc-sub-label" style="opacity: ' + fastOpacity + ';">' +
+                    '<input type="checkbox" id="vrc_prompt_fast_cb"' + fastChecked + fastDisabled + '> ' +
+                    '<span>⚡ <strong>Fast stream</strong> (Instant PCVR stream; encode Quest AAC in background)</span>' +
+                    '</label>' +
+                    '</div>' +
+                    '</div>';
+
+                if (html.indexOf("</ul>") !== -1) {
+                    html = html.replace("</ul>", "</ul>" + tickboxHtml);
+                } else {
+                    html += tickboxHtml;
+                }
+
+                // Bind listener when modal is rendered
+                setTimeout(function() {
+                    var mCb = document.getElementById("vrc_prompt_cb");
+                    var fCb = document.getElementById("vrc_prompt_fast_cb");
+                    if (mCb) {
+                        mCb.onchange = function() {
+                            setPref(this.checked);
+                        };
+                    }
+                    if (fCb) {
+                        fCb.onchange = function() {
+                            setFastPref(this.checked);
+                        };
+                    }
+                }, 50);
+
+                var userCok = cok;
+                cok = function(val) {
+                    var mCb = document.getElementById("vrc_prompt_cb");
+                    var fCb = document.getElementById("vrc_prompt_fast_cb");
+                    var shouldConvert = mCb ? mCb.checked : getPref();
+                    var isFast = fCb ? fCb.checked : getFastPref();
+
+                    setPref(shouldConvert);
+                    setFastPref(isFast);
+
+                    if (shouldConvert) {
+                        var matches = html.match(/<li>([^<]+)<\/li>/g) || [];
+                        var audioFiles = [];
+                        matches.forEach(function(item) {
+                            var fn = item.replace(/^<li>/, "").replace(/<\/li>$/, "").trim();
+                            var txt = document.createElement("textarea");
+                            txt.innerHTML = fn;
+                            var decodedFn = txt.value;
+                            if (AUDIO_REGEX.test(decodedFn)) {
+                                audioFiles.push(decodedFn);
+                            }
+                        });
+                        if (audioFiles.length > 0) {
+                            watchAndTranscodeBatch(audioFiles);
+                        }
+                    }
+                    if (userCok) userCok(val);
+                };
+            }
+            return origConfirm.call(modal, html, cok, cng, fun, btns);
+        };
+    }
+
+    // 2. Inject Tickbox in Up2k Upload Area
+    function setupUp2kArea() {
+        var u2btn = document.getElementById("u2btn");
+        if (!u2btn || document.getElementById("u2_vrc_bar")) return;
+
+        var bar = document.createElement("div");
+        bar.id = "u2_vrc_bar";
+        var autoChecked = getPref() ? " checked" : "";
+        var fastChecked = getFastPref() ? " checked" : "";
+        var fastDisabled = !getPref() ? " disabled" : "";
+        var fastOpacity = getPref() ? "1" : "0.5";
+
+        bar.innerHTML = '<label class="vrc-main-label"><input type="checkbox" id="u2_vrc_cb"' + autoChecked + '> 🎬 Convert audio to VRChat MP4 (auto-delete original)</label>' +
+            '<label class="vrc-sub-label" style="opacity: ' + fastOpacity + ';"><input type="checkbox" id="u2_vrc_fast_cb"' + fastChecked + fastDisabled + '> ⚡ Fast stream (Instant PCVR stream; encode Quest AAC in background)</label>';
+
+        var mCb = bar.querySelector("#u2_vrc_cb");
+        var fCb = bar.querySelector("#u2_vrc_fast_cb");
+
+        if (mCb) {
+            mCb.onchange = function() {
+                setPref(this.checked);
+            };
+        }
+        if (fCb) {
+            fCb.onchange = function() {
+                setFastPref(this.checked);
+            };
+        }
+
+        u2btn.parentNode.insertBefore(bar, u2btn);
+    }
+
+    // 3. Inject Tickbox in Basic Upload Form
+    function setupBupForm() {
+        var opBup = document.getElementById("op_bup");
+        if (!opBup || document.getElementById("bup_vrc_bar")) return;
+
+        var form = opBup.querySelector("form");
+        if (!form) return;
+
+        var submitBtn = form.querySelector('input[type="submit"]');
+        if (!submitBtn) return;
+
+        var bar = document.createElement("div");
+        bar.id = "bup_vrc_bar";
+        var autoChecked = getPref() ? " checked" : "";
+        var fastChecked = getFastPref() ? " checked" : "";
+        var fastDisabled = !getPref() ? " disabled" : "";
+        var fastOpacity = getPref() ? "1" : "0.5";
+
+        bar.innerHTML = '<label class="vrc-main-label"><input type="checkbox" id="bup_vrc_cb"' + autoChecked + '> 🎬 Convert audio to VRChat MP4 (auto-delete original)</label>' +
+            '<label class="vrc-sub-label" style="opacity: ' + fastOpacity + ';"><input type="checkbox" id="bup_vrc_fast_cb"' + fastChecked + fastDisabled + '> ⚡ Fast stream (Instant PCVR stream; encode Quest AAC in background)</label>';
+
+        var mCb = bar.querySelector("#bup_vrc_cb");
+        var fCb = bar.querySelector("#bup_vrc_fast_cb");
+
+        if (mCb) {
+            mCb.onchange = function() {
+                setPref(this.checked);
+            };
+        }
+        if (fCb) {
+            fCb.onchange = function() {
+                setFastPref(this.checked);
+            };
+        }
+
+        form.insertBefore(bar, submitBtn);
+
+        form.onsubmit = function() {
+            if (mCb && mCb.checked) {
+                var fileInput = form.querySelector('input[type="file"]');
+                if (fileInput && fileInput.files && fileInput.files.length) {
+                    var names = [];
+                    for (var i = 0; i < fileInput.files.length; i++) {
+                        if (AUDIO_REGEX.test(fileInput.files[i].name)) {
+                            names.push(fileInput.files[i].name);
+                        }
+                    }
+                    if (names.length) {
+                        try {
+                            localStorage.setItem("vrc_pending_bup", JSON.stringify(names));
+                        } catch (e) {}
+                    }
+                }
+            }
+        };
+    }
+
+    // Check for pending basic uploads on page load
+    function checkPendingBup() {
+        try {
+            var raw = localStorage.getItem("vrc_pending_bup");
+            if (raw) {
+                localStorage.removeItem("vrc_pending_bup");
+                var files = JSON.parse(raw);
+                if (files && files.length) {
+                    watchAndTranscodeBatch(files);
+                }
+            }
+        } catch (e) {}
+    }
+
+    // 4. Inject Convert Button into File Table Rows
+    function setupTableRows() {
+        var rows = document.querySelectorAll("#files tbody tr");
+        for (var i = 0; i < rows.length; i++) {
+            var tr = rows[i];
+            if (tr.querySelector(".cparty-vrc-btn")) continue;
+
+            var a = tr.querySelector("td:nth-child(2) > a[href]");
+            if (!a) continue;
+
+            var fn = a.textContent || a.getAttribute("href") || "";
+            if (!isAudio(fn)) continue;
+
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "cparty-vrc-btn";
+            btn.title = "Transcode to VRChat MP4 and delete original audio";
+            btn.innerHTML = "🎬 VRChat MP4";
+
+            (function(linkEl, buttonEl, fileName) {
+                buttonEl.onclick = function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+
+                    var fullRelPath = getRelativePath(linkEl.getAttribute("href") || fileName);
+                    var cleanName = fileName.trim();
+                    var isFast = getFastPref();
+                    var modeDesc = isFast ? "Fast PCVR stream ready in ~5s; Quest AAC will encode in background" : "Quest-compatible AAC stream directly";
+                    var msg = 'Transcode "' + cleanName + '" to VRChat MP4?\n(' + modeDesc + ')\nOriginal audio file will be deleted.';
+                    if (!confirm(msg)) return;
+
+                    triggerTranscode(fullRelPath, cleanName, buttonEl);
+                };
+            })(a, btn, fn);
+
+            a.parentNode.appendChild(btn);
+        }
+    }
+
+    // 5. Context Menu (#rcm)
+    function setupRcm() {
+        var rcm = document.getElementById("rcm");
+        if (!rcm || document.getElementById("rvrc")) return;
+
+        var rvrc = document.createElement("a");
+        rvrc.id = "rvrc";
+        rvrc.href = "#";
+        rvrc.innerHTML = "🎬 Convert to VRChat MP4";
+
+        var rdel = document.getElementById("rdel");
+        if (rdel) {
+            rcm.insertBefore(rvrc, rdel);
+        } else {
+            rcm.appendChild(rvrc);
+        }
+
+        rvrc.onclick = function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            rcm.style.display = "none";
+
+            var selRow = document.querySelector("#files tbody tr.sel");
+            if (!selRow) {
+                if (typeof toast !== "undefined") toast.err(3, "Select an audio file first");
+                return;
+            }
+            var a = selRow.querySelector("td:nth-child(2) > a[href]");
+            if (!a) return;
+            var fn = a.textContent || a.getAttribute("href") || "";
+            if (!isAudio(fn)) {
+                if (typeof toast !== "undefined") toast.err(3, "Selected file is not an audio file");
+                return;
+            }
+
+            var fullRelPath = getRelativePath(a.getAttribute("href") || fn);
+            var cleanName = fn.trim();
+            var isFast = getFastPref();
+            var modeDesc = isFast ? "Fast PCVR stream ready in ~5s; Quest AAC in background" : "Quest-compatible AAC directly";
+            var msg = 'Transcode "' + cleanName + '" to VRChat MP4?\n(' + modeDesc + ')\nOriginal audio file will be deleted.';
+            if (!confirm(msg)) return;
+
+            triggerTranscode(fullRelPath, cleanName, selRow.querySelector(".cparty-vrc-btn"));
+        };
+    }
+
+    function init() {
+        setupModalHook();
+        setupUp2kArea();
+        setupBupForm();
+        setupTableRows();
+        setupRcm();
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", function() {
+            init();
+            checkPendingBup();
+        });
+    } else {
+        init();
+        checkPendingBup();
+    }
+
+    setInterval(init, 500);
+})();
+</script>

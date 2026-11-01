@@ -1,0 +1,26 @@
+[global]
+  i: 0.0.0.0
+  p: 3923
+  site: https://media.{$DOMAIN_NAME}/
+  name: Media Gateway
+  xff-src: 127.0.0.1/32
+  rproxy: 1
+  th-size: 0
+
+[accounts]
+  admin: changeme_admin_pass
+  friend: changeme_friend_pass
+
+[/]
+  /opt/media-drop
+  accs:
+    r: *
+    rwmd: friend
+    A: admin
+  flags:
+    e2d
+    lifetime: 86400
+    unp_who: 3
+    xad: f,/usr/local/bin/copyparty-vrchat-hook.sh
+    xm: f,/usr/local/bin/copyparty-vrchat-hook.sh
+    html_head: @/opt/copyparty/custom_ui.html
