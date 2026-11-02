@@ -1,5 +1,5 @@
 [Unit]
-Description=Prune Copyparty media files older than 24 hours
+Description=Prune Copyparty media files past the folder lifetime
 After=network.target
 
 [Service]

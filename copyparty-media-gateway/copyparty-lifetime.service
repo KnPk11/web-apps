@@ -1,0 +1,9 @@
+[Unit]
+Description=Apply Copyparty folder lifetime to every media file
+After=network.target
+
+[Service]
+Type=oneshot
+User=k
+Group=k
+ExecStart=/usr/local/bin/copyparty-lifetime-policy.sh --apply
