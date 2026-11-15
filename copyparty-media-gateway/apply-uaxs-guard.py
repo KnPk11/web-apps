@@ -14,7 +14,7 @@ import pathlib
 import sys
 
 DEFAULT = (
-    "/opt/copyparty/venv/lib/python3.13/site-packages/copyparty/authsrv.py"
+    "/opt/web-apps-private/copyparty/venv/lib/python3.13/site-packages/copyparty/authsrv.py"
 )
 NEEDLE = "        return vn.uaxs[uname]\n"
 REPL = (

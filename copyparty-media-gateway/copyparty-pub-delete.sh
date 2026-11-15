@@ -10,7 +10,7 @@ import os
 import sqlite3
 import sys
 
-ROOT = "/opt/media-drop"
+ROOT = "/opt/web-apps-private/copyparty/media-drop"
 DB = os.path.join(ROOT, ".hist/up2k.db")
 
 

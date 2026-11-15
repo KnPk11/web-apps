@@ -23,17 +23,17 @@ import sqlite3
 import sys
 import time
 
-ROOT = "/opt/media-drop"
+ROOT = "/opt/web-apps-private/copyparty/media-drop"
 DB = os.path.join(ROOT, ".hist/up2k.db")
-CONF = "/opt/copyparty/copyparty.conf"
-POLICY = "/opt/copyparty/lifetime-policy"
+CONF = "/opt/web-apps-private/copyparty/copyparty.conf"
+POLICY = "/opt/web-apps-private/copyparty/lifetime-policy"
 PRIVATE = "owner"
 
 MIN_LIFE = 60
 # Used only when copyparty.conf cannot be read. Keep it equal to the
 # volume lifetime there.
 DEFAULT_VOL = 7 * 86400
-# Used when /opt/copyparty/lifetime-policy is missing or unreadable.
+# Used when /opt/web-apps-private/copyparty/lifetime-policy is missing or unreadable.
 DEFAULT_POLICY = 86400
 
 # The same ranges Caddy maps to owner (@trusted_client). ipaddress.is_private
@@ -55,10 +55,10 @@ PRIVATE_NETS = [
 ]
 # Optional: one CIDR per line, for the house IPv6 prefix (IPV6_PREFIX in
 # the Caddy env). Lines starting with # are ignored.
-EXTRA_NETS = "/opt/copyparty/private-nets"
+EXTRA_NETS = "/opt/web-apps-private/copyparty/private-nets"
 
 # Encoder scratch files: name.tmp.mp4, name.tmp.<pid>.mp4, name.remux.<pid>.mp4
-TEMP_NAME = re.compile(r"\.(tmp|remux)(\.\d+)?\.mp4$", re.IGNORECASE)
+TEMP_NAME = re.compile(r"\.(tmp|remux)(\.\d+)?\.(mp4|mp3|m4a|aac)$", re.IGNORECASE)
 
 
 def volume_lifetime():

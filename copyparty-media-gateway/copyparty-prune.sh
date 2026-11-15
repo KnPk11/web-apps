@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MEDIA_DIR="/opt/media-drop"
+MEDIA_DIR="/opt/web-apps-private/copyparty/media-drop"
 LOG_FILE="/var/log/copyparty-vrchat.log"
-CONF="/opt/copyparty/copyparty.conf"
-POLICY_FILE="/opt/copyparty/lifetime-policy"
+CONF="/opt/web-apps-private/copyparty/copyparty.conf"
+POLICY_FILE="/opt/web-apps-private/copyparty/lifetime-policy"
 DB="${MEDIA_DIR}/.hist/up2k.db"
 # Same rule as copyparty: a row expires when at < now - volume lifetime.
 # A shorter time chosen by folder policy is stored by backdating at.
@@ -50,7 +50,7 @@ PRUNED_COUNT=0
 # Scan all regular files in MEDIA_DIR (excluding hidden files/folders like .hist)
 while IFS= read -r -d '' file; do
     fname="$(basename "$file")"
-    if [[ "$fname" =~ ^\. ]]; then
+    if [[ "$fname" =~ ^\. || "$file" == *"/.hist/"* ]]; then
         continue
     fi
 
@@ -116,15 +116,15 @@ PY
 
         PRUNED_COUNT=$((PRUNED_COUNT + 1))
     fi
-done < <(find "$MEDIA_DIR" -mindepth 1 -type f -print0)
+done < <(find "$MEDIA_DIR" -mindepth 1 -not -path '*/.*' -type f -print0)
 
 # Clean up orphaned temporary encode files older than 2 hours
 while IFS= read -r -d '' tmp_file; do
     rm -f "$tmp_file"
-done < <(find "$MEDIA_DIR" -maxdepth 2 -type f \( -name "*.tmp.mp4" -o -name "*.PARTIAL" \) -mmin +120 -print0)
+done < <(find "$MEDIA_DIR" -maxdepth 2 -not -path '*/.hist/*' -type f \( -name "*.tmp.mp4" -o -name "*.tmp.*.mp4" -o -name "*.tmp.*.mp3" -o -name "*.remux.*.mp4" -o -name "*.PARTIAL" \) -mmin +120 -print0)
 
 # Clean up empty directories (excluding .hist)
-find "$MEDIA_DIR" -mindepth 1 -type d -empty ! -name ".hist" -delete 2>/dev/null || true
+find "$MEDIA_DIR" -mindepth 1 -type d -empty -not -path '*/.hist*' -delete 2>/dev/null || true
 
 if [[ "$PRUNED_COUNT" -gt 0 ]]; then
     log "Prune run complete: removed $PRUNED_COUNT expired file(s)."

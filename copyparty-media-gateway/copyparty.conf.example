@@ -6,8 +6,10 @@
   xff-src: 127.0.0.1/32
   rproxy: 1
   th-size: 0
-  # Caddy Basic auth is the only login. Copyparty trusts the username header
-  # from that proxy and does not keep its own passwords.
+  # Caddy is the only login. A home or VPN address is user owner with no
+  # password. Any other address must pass Basic auth and is user pub.
+  # Copyparty trusts the username header from that proxy and does not
+  # keep its own passwords.
   auth-ord: idp
   no-bauth
   idp-h-usr: X-Auth-User
@@ -18,7 +20,7 @@
   unpost: 604800
 
 [/]
-  /opt/media-drop
+  /opt/web-apps-private/copyparty/media-drop
   accs:
     r: *
     rwmd: pub
@@ -37,4 +39,4 @@
     xau: f,j,/usr/local/bin/copyparty-lifetime-policy.sh
     # c3 captures the script answer. c alone does not.
     xbd: c,c3,j,/usr/local/bin/copyparty-pub-delete.sh
-    html_head: @/opt/copyparty/custom_ui.html
+    html_head: @/opt/web-apps-private/copyparty/custom_ui.html
