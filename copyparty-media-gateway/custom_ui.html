@@ -229,7 +229,7 @@
 }
 #rcm #rstitch {
     display: block;
-    color: #fcd34d;
+    color: #ff7a00;
     font-weight: bold;
 }
 #rcm #rstitch:hover {
@@ -268,6 +268,78 @@
     gap: 8px;
     cursor: pointer;
     user-select: none;
+}
+
+/* Rough stitch / conversion estimate. Sits above the corner so the
+   file list and the autodelete control stay usable. */
+#u2life select {
+    color: inherit;
+    background: transparent;
+    border: 1px solid var(--fg-max, #888);
+    border-radius: 4px;
+    padding: 1px 4px;
+}
+
+#vrc_jobbar {
+    position: fixed;
+    z-index: 40;
+    right: 16px;
+    bottom: 16px;
+    width: min(420px, calc(100% - 32px));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 40vh;
+    overflow: auto;
+}
+#vrc_jobbar[hidden] {
+    display: none;
+}
+.vrc-job {
+    background: rgba(15, 23, 42, 0.94);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 8px 12px 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    color: #e2e8f0;
+    font-size: 13px;
+}
+.vrc-job-label {
+    font-weight: 600;
+    margin-bottom: 6px;
+    line-height: 1.35;
+}
+.vrc-job-track {
+    height: 8px;
+    background: #1e293b;
+    border-radius: 99px;
+    overflow: hidden;
+}
+.vrc-job-fill {
+    height: 100%;
+    width: 0;
+    border-radius: 99px;
+    background: #3b82f6;
+    transition: width 0.45s linear;
+}
+.vrc-job.stitch .vrc-job-fill { background: #ff7a00; }
+.vrc-job.avpro .vrc-job-fill { background: #34d399; }
+.vrc-job-fill.wait {
+    width: 40%;
+    animation: vrc-job-wait 1.1s ease-in-out infinite;
+}
+@keyframes vrc-job-wait {
+    0% { transform: translateX(-120%); }
+    100% { transform: translateX(280%); }
+}
+.vrc-job-meta {
+    margin-top: 4px;
+    font-size: 12px;
+    color: #94a3b8;
+}
+@media (prefers-reduced-motion: reduce) {
+    .vrc-job-fill { transition: none; }
+    .vrc-job-fill.wait { animation: none; width: 100%; opacity: 0.5; }
 }
 </style>
 <script nonce="{{ js_nonce }}">
@@ -501,7 +573,196 @@
         pushTimer = setTimeout(pushPolicy, 600);
     });
 
-    var obs = new MutationObserver(clamp);
+    // Silence inserted between tracks when a mix is stitched. Same login
+    // and the same row as the autodelete control. 0 joins the tracks.
+    var MAX_GAP = 60;
+    var gapApplying = false;
+    var gapDirty = false;
+    var gapSeen = false;
+    var gapKnown = null;
+    var gapTimer = 0;
+    var gapSeq = 0;
+
+    function gapAnswer(xhr) {
+        var secs = parseInt(String(xhr.responseText).trim(), 10);
+        if (xhr.status >= 300 || isNaN(secs) || secs < 0 || secs > MAX_GAP) return -1;
+        return secs;
+    }
+
+    function showGap(secs) {
+        gapKnown = secs;
+        var input = document.getElementById("vrcgaps");
+        if (!input) return;
+        var want = String(secs);
+        if (input.value === want) return;
+        gapApplying = true;
+        input.value = want;
+        gapApplying = false;
+    }
+
+    function ensureGap() {
+        if (account() !== "owner") return;
+        var life = document.getElementById("u2life");
+        if (!life || life.style.display === "none") return;
+        if (!life.querySelector("#lifem")) return;
+        if (document.getElementById("vrcgaps")) return;
+        var div = document.createElement("div");
+        div.id = "vrcgap";
+        div.appendChild(document.createTextNode("silence between stitched tracks "));
+        var input = document.createElement("input");
+        input.id = "vrcgaps";
+        input.setAttribute("inputmode", "numeric");
+        input.title = "Seconds of silence between each stitched track. 0 joins them. 60 is the maximum.";
+        div.appendChild(input);
+        div.appendChild(document.createTextNode(" sec"));
+        var first = life.querySelector("div");
+        if (first && first.nextSibling) life.insertBefore(div, first.nextSibling);
+        else life.appendChild(div);
+        if (gapKnown !== null) showGap(gapKnown);
+        else pullGap();
+    }
+
+    function pushGap() {
+        if (account() !== "owner") return;
+        var input = document.getElementById("vrcgaps");
+        if (!input) return;
+        var text = String(input.value).trim();
+        if (!/^\d+$/.test(text)) return;
+        var seq = ++gapSeq;
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", "/?smsg=" + encodeURIComponent("gap:" + text), true);
+        xhr.onload = function () {
+            if (seq !== gapSeq) return;
+            var got = gapAnswer(xhr);
+            if (got < 0) return;
+            gapDirty = false;
+            gapSeen = true;
+            showGap(got);
+        };
+        xhr.send();
+    }
+
+    function pullGap() {
+        if (account() !== "owner" || gapDirty || gapSeen) return;
+        if (!document.getElementById("vrcgaps")) return;
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", "/?smsg=" + encodeURIComponent("gap:get"), true);
+        xhr.onload = function () {
+            if (gapDirty || gapSeen) return;
+            var got = gapAnswer(xhr);
+            if (got < 0) return;
+            gapSeen = true;
+            showGap(got);
+        };
+        xhr.send();
+    }
+
+    document.addEventListener("input", function (e) {
+        if (gapApplying) return;
+        if (!e.target || e.target.id !== "vrcgaps") return;
+        if (account() !== "owner") return;
+        gapDirty = true;
+        clearTimeout(gapTimer);
+        gapTimer = setTimeout(pushGap, 600);
+    });
+
+    document.addEventListener("focusout", function (e) {
+        if (!e.target || e.target.id !== "vrcgaps") return;
+        if (/^\d+$/.test(String(e.target.value).trim())) return;
+        if (gapKnown !== null) showGap(gapKnown);
+    });
+
+    // Re-encode quality for tracks that are not already the right MP3.
+    // Copied tracks ignore it. Same login and the same row as the gap.
+    var LAME_OK = { fast: 1, normal: 1, best: 1 };
+    var lameApplying = false;
+    var lameSeen = false;
+    var lameKnown = "normal";
+
+    function lameAnswer(xhr) {
+        var text = String(xhr.responseText || "").trim();
+        if (xhr.status >= 300 || !LAME_OK[text]) return "";
+        return text;
+    }
+
+    function showLame(name) {
+        lameKnown = name;
+        var sel = document.getElementById("vrclameq");
+        if (!sel || sel.value === name) return;
+        lameApplying = true;
+        sel.value = name;
+        lameApplying = false;
+    }
+
+    function ensureLame() {
+        if (account() !== "owner") return;
+        var life = document.getElementById("u2life");
+        if (!life || life.style.display === "none") return;
+        if (!life.querySelector("#lifem")) return;
+        if (document.getElementById("vrclameq")) return;
+        var div = document.createElement("div");
+        div.id = "vrclame";
+        div.appendChild(document.createTextNode("re-encode quality "));
+        var sel = document.createElement("select");
+        sel.id = "vrclameq";
+        sel.title = "Tracks that must be re-encoded. Fast is quicker and a little rougher. Copied tracks are unchanged.";
+        [["fast", "Fast"], ["normal", "Normal"], ["best", "Best"]].forEach(function (pair) {
+            var opt = document.createElement("option");
+            opt.value = pair[0];
+            opt.textContent = pair[1];
+            sel.appendChild(opt);
+        });
+        sel.value = lameKnown;
+        div.appendChild(sel);
+        var gap = document.getElementById("vrcgap");
+        if (gap && gap.nextSibling) life.insertBefore(div, gap.nextSibling);
+        else if (gap) life.appendChild(div);
+        else life.appendChild(div);
+        if (!lameSeen) pullLame();
+    }
+
+    function pushLame() {
+        if (account() !== "owner") return;
+        var sel = document.getElementById("vrclameq");
+        if (!sel || !LAME_OK[sel.value]) return;
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", "/?smsg=" + encodeURIComponent("lame:" + sel.value), true);
+        xhr.onload = function () {
+            var got = lameAnswer(xhr);
+            if (!got) return;
+            lameSeen = true;
+            showLame(got);
+        };
+        xhr.send();
+    }
+
+    function pullLame() {
+        if (account() !== "owner" || lameSeen) return;
+        if (!document.getElementById("vrclameq")) return;
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", "/?smsg=" + encodeURIComponent("lame:get"), true);
+        xhr.onload = function () {
+            if (lameSeen) return;
+            var got = lameAnswer(xhr);
+            if (!got) return;
+            lameSeen = true;
+            showLame(got);
+        };
+        xhr.send();
+    }
+
+    document.addEventListener("change", function (e) {
+        if (lameApplying) return;
+        if (!e.target || e.target.id !== "vrclameq") return;
+        if (account() !== "owner") return;
+        pushLame();
+    });
+
+    var obs = new MutationObserver(function () {
+        clamp();
+        ensureGap();
+        ensureLame();
+    });
     function arm() {
         clamp();
         if (arm.done) return;
@@ -516,6 +777,10 @@
     setInterval(function () {
         clamp();
         pullPolicy();
+        ensureGap();
+        pullGap();
+        ensureLame();
+        pullLame();
     }, 1000);
 })();
 </script>
@@ -652,10 +917,27 @@
         return y + "-" + m + "-" + day;
     }
 
+    function mixToken() {
+        var alphabet = "abcdefghijkmnopqrstuvwxyz23456789";
+        var bytes = new Uint8Array(6);
+        if (window.crypto && window.crypto.getRandomValues) {
+            window.crypto.getRandomValues(bytes);
+        } else {
+            for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+        }
+        var out = "";
+        for (var j = 0; j < bytes.length; j++) out += alphabet[bytes[j] % alphabet.length];
+        return out;
+    }
+
+    function mixStem() {
+        return "!Mix-" + todayStamp() + "-" + mixToken();
+    }
+
     function normaliseMixFilename(rawName) {
         var clean = String(rawName || "").trim().replace(/[\\/:*?"<>|]/g, "_");
         clean = clean.replace(/\.mp4$/i, "");
-        if (!clean) clean = "!Mix-" + todayStamp();
+        if (!clean) clean = mixStem();
         if (!/\.mp3$/i.test(clean)) {
             clean = clean.replace(/\.[^/.]+$/, "") + ".mp3";
         }
@@ -673,7 +955,7 @@
     }
 
     function defaultMixName() {
-        var base = "!Mix-" + todayStamp();
+        var base = mixStem();
         var existing = existingTableNamesSet();
         var stem = base;
         var idx = 2;
@@ -762,10 +1044,403 @@
         }).join("/");
     }
 
-    function formatElapsed(ms) {
-        var sec = Math.max(0, Math.round(ms / 1000));
-        if (sec < 90) return sec + "s";
-        return Math.ceil(sec / 60) + " min";
+    // The bar follows the stitch itself: how many tracks are checked, and
+    // how many of those still need converting. A single-file MP4 has no
+    // track count, so that bar just waits until the file appears.
+    var JOB_MAX_MS = 60 * 60 * 1000;
+    var jobs = {};
+    var jobTick = 0;
+
+    function filesLeftText(left) {
+        return left === 1 ? "1 file left to convert" : (left + " files left to convert");
+    }
+
+    function trackStatus(job) {
+        var phase = job.phase || "";
+        var total = job.tracksTotal || 0;
+        var convertTotal = job.convertTotal || 0;
+        var convertDone = job.convertDone || 0;
+        if (phase === "join") {
+            return { pct: 100, left: 0, text: total ? ("Joining " + total + " files") : "Joining the files" };
+        }
+        if (phase === "wrap") {
+            return { pct: 100, left: 0, text: "Wrapping the mix" };
+        }
+        // Only tracks that are actually re-encoded. The rest are copied,
+        // so they are not part of this count.
+        if (phase === "convert" && convertTotal > 0) {
+            var left = Math.max(0, convertTotal - convertDone);
+            return {
+                pct: Math.round(convertDone / convertTotal * 100),
+                left: left,
+                text: filesLeftText(left)
+            };
+        }
+        if (phase === "error") {
+            return { pct: 0, left: 0, text: "Stitch failed" };
+        }
+        if (phase === "check") {
+            return { pct: 0, left: 0, wait: true, text: "Checking files" };
+        }
+        return null;
+    }
+
+    function stitchJobId(dir, mp3Name) {
+        return "stitch:" + (dir || "") + "/" + mp3Name;
+    }
+
+    function jobColor(kind) {
+        if (kind === "avpro" || kind === "stitch-avpro") return "avpro";
+        if (kind === "stitch") return "stitch";
+        return "full";
+    }
+
+    function ensureJobBar() {
+        var bar = document.getElementById("vrc_jobbar");
+        if (bar) return bar;
+        if (!document.body) return null;
+        bar = document.createElement("div");
+        bar.id = "vrc_jobbar";
+        bar.hidden = true;
+        document.body.appendChild(bar);
+        return bar;
+    }
+
+    function jobRow(bar, id) {
+        var kids = bar.children;
+        var i;
+        for (i = 0; i < kids.length; i++) {
+            if (kids[i].getAttribute("data-job") === id) return kids[i];
+        }
+        return null;
+    }
+
+    function renderJobs() {
+        var bar = ensureJobBar();
+        if (!bar) return;
+        var ids = Object.keys(jobs);
+        if (!ids.length) {
+            bar.hidden = true;
+            while (bar.firstChild) bar.removeChild(bar.firstChild);
+            return;
+        }
+        bar.hidden = false;
+        var seen = {};
+        var n;
+        for (n = 0; n < ids.length; n++) {
+            var id = ids[n];
+            seen[id] = true;
+            var job = jobs[id];
+            var row = jobRow(bar, id);
+            if (!row) {
+                row = document.createElement("div");
+                row.className = "vrc-job";
+                row.setAttribute("data-job", id);
+                row.setAttribute("role", "progressbar");
+                row.setAttribute("aria-valuemin", "0");
+                row.setAttribute("aria-valuemax", "100");
+                var label = document.createElement("div");
+                label.className = "vrc-job-label";
+                var track = document.createElement("div");
+                track.className = "vrc-job-track";
+                var fill = document.createElement("div");
+                fill.className = "vrc-job-fill";
+                track.appendChild(fill);
+                var meta = document.createElement("div");
+                meta.className = "vrc-job-meta";
+                row.appendChild(label);
+                row.appendChild(track);
+                row.appendChild(meta);
+                bar.appendChild(row);
+            }
+            var labelEl = row.querySelector(".vrc-job-label");
+            var fillEl = row.querySelector(".vrc-job-fill");
+            var metaEl = row.querySelector(".vrc-job-meta");
+            row.className = "vrc-job " + jobColor(job.kind);
+            var pct = 0;
+            var headline = job.title;
+            var metaText = "";
+            if (job.mode === "wait") {
+                if (fillEl.className !== "vrc-job-fill wait") fillEl.className = "vrc-job-fill wait";
+                metaText = "Waiting for the upload to finish";
+            } else if (job.mode === "done") {
+                pct = 100;
+                headline = "Ready";
+                if (fillEl.className !== "vrc-job-fill") fillEl.className = "vrc-job-fill";
+                fillEl.style.width = "100%";
+                metaText = job.title;
+            } else {
+                var status = trackStatus(job);
+                if (status && status.wait) {
+                    headline = status.text;
+                    metaText = job.title;
+                    if (fillEl.className !== "vrc-job-fill wait") fillEl.className = "vrc-job-fill wait";
+                    fillEl.style.width = "";
+                } else if (status) {
+                    pct = status.pct;
+                    headline = status.text;
+                    metaText = job.title;
+                    if (fillEl.className !== "vrc-job-fill") fillEl.className = "vrc-job-fill";
+                    fillEl.style.width = pct + "%";
+                } else {
+                    headline = "1 file left to convert";
+                    metaText = job.title;
+                    if (fillEl.className !== "vrc-job-fill wait") fillEl.className = "vrc-job-fill wait";
+                }
+            }
+            labelEl.textContent = headline;
+            metaEl.textContent = metaText;
+            row.setAttribute("aria-valuenow", String(pct));
+            row.setAttribute("aria-valuetext", headline + ". " + metaText);
+            if (job.btn && job.mode === "run") {
+                if (status && status.left > 0) job.btn.innerHTML = "⏳ " + status.left + " left";
+                else job.btn.innerHTML = "⏳ …";
+            }
+            if (job.btn && job.mode === "done") job.btn.innerHTML = "⏳ 100%";
+        }
+        var stale = [];
+        var kids = bar.children;
+        for (n = 0; n < kids.length; n++) stale.push(kids[n]);
+        for (n = 0; n < stale.length; n++) {
+            if (!seen[stale[n].getAttribute("data-job")]) bar.removeChild(stale[n]);
+        }
+    }
+
+    function armJobTick() {
+        if (jobTick) return;
+        jobTick = setInterval(function() {
+            var ids = Object.keys(jobs);
+            if (!ids.length) {
+                clearInterval(jobTick);
+                jobTick = 0;
+            }
+            var i;
+            for (i = 0; i < ids.length; i++) {
+                if (jobs[ids[i]] && jobs[ids[i]].mode === "run") pollProgress(jobs[ids[i]]);
+            }
+            renderJobs();
+        }, 500);
+    }
+
+    function beginJob(id, opts) {
+        var job = jobs[id] || { id: id };
+        job.title = opts.title || job.title || "Working";
+        job.kind = opts.kind || job.kind || "full";
+        if (opts.btn) job.btn = opts.btn;
+        if (opts.resume) job.resume = opts.resume;
+        if (opts.progressRel) job.progressRel = opts.progressRel;
+        if (typeof opts.tracksTotal === "number") job.tracksTotal = opts.tracksTotal;
+        if (opts.phase) job.phase = opts.phase;
+        if (opts.readyText) job.readyText = opts.readyText;
+        if (opts.targetRel) job.targetRel = opts.targetRel;
+        if (typeof opts.baselineLen === "number") job.baselineLen = opts.baselineLen;
+        if (opts.mode === "run") {
+            if (job.mode !== "run") job.runAt = Date.now();
+            job.mode = "run";
+        } else if (opts.mode) {
+            job.mode = opts.mode;
+        } else if (!job.mode) {
+            job.mode = "wait";
+        }
+        jobs[id] = job;
+        armJobTick();
+        saveJobs();
+        renderJobs();
+        return job;
+    }
+
+    // The bar has to survive a refresh of this tab. The server job keeps
+    // running either way. Closing the tab drops the saved list.
+    function storedJobList() {
+        var list = [];
+        var ids = Object.keys(jobs);
+        var i;
+        for (i = 0; i < ids.length; i++) {
+            var job = jobs[ids[i]];
+            if (!job || job.mode === "done") continue;
+            if (job.mode === "run" && job.targetRel) {
+                list.push({
+                    id: job.id,
+                    title: job.title,
+                    kind: job.kind,
+                    mode: "run",
+                    runAt: job.runAt || Date.now(),
+                    targetRel: job.targetRel,
+                    baselineLen: typeof job.baselineLen === "number" ? job.baselineLen : -1,
+                    readyText: job.readyText || "",
+                    progressRel: job.progressRel || "",
+                    phase: job.phase || "",
+                    tracksDone: job.tracksDone || 0,
+                    tracksTotal: job.tracksTotal || 0,
+                    convertDone: job.convertDone || 0,
+                    convertTotal: job.convertTotal || 0
+                });
+            } else if (job.resume && (job.mode === "wait" || !job.targetRel)) {
+                // Still waiting, or the hook has not confirmed yet. A refresh
+                // resumes the wait instead of dropping the bar.
+                list.push({
+                    id: job.id,
+                    title: job.title,
+                    kind: job.kind,
+                    mode: "wait",
+                    resume: job.resume
+                });
+            }
+        }
+        return list;
+    }
+
+    function saveJobs() {
+        try {
+            var list = storedJobList();
+            if (!list.length) sessionStorage.removeItem("vrc_jobs");
+            else sessionStorage.setItem("vrc_jobs", JSON.stringify(list));
+        } catch (e) {}
+    }
+
+    function refreshListing() {
+        if (typeof treectl !== "undefined" && treectl.goto) treectl.goto();
+        else location.reload();
+    }
+
+    function watchOutput(jobId) {
+        var job = jobs[jobId];
+        if (!job || job.mode !== "run" || !job.targetRel || job.watching) return;
+        job.watching = true;
+        var timer = setInterval(function() {
+            var current = jobs[jobId];
+            if (!current || current.mode === "done") {
+                clearInterval(timer);
+                return;
+            }
+            if (current.runAt && Date.now() - current.runAt > JOB_MAX_MS) {
+                clearInterval(timer);
+                endJob(jobId);
+                if (typeof toast !== "undefined") {
+                    toast.err(8, "Still working after 60 minutes. Refresh the list in case it is still writing.");
+                }
+                return;
+            }
+            headStatus("/" + encodePath(current.targetRel) + "?t=" + Date.now(), function(status, len) {
+                var live = jobs[jobId];
+                if (!live || live.mode === "done") return;
+                var baseline = typeof live.baselineLen === "number" ? live.baselineLen : -1;
+                if (status === 200 && len !== baseline) {
+                    clearInterval(timer);
+                    var ready = live.readyText;
+                    finishJob(jobId);
+                    if (ready && typeof toast !== "undefined") toast.ok(8, ready);
+                    setTimeout(refreshListing, 1000);
+                }
+            });
+        }, POLL_MS);
+    }
+
+    function endJob(id) {
+        if (!jobs[id]) return;
+        delete jobs[id];
+        saveJobs();
+        renderJobs();
+    }
+
+    function finishJob(id) {
+        var job = jobs[id];
+        if (!job || job.mode === "done") return;
+        job.mode = "done";
+        saveJobs();
+        renderJobs();
+        setTimeout(function() {
+            if (jobs[id] && jobs[id].mode === "done") delete jobs[id];
+            renderJobs();
+        }, 1200);
+    }
+
+    function pollProgress(job) {
+        if (!job || job.mode !== "run" || !job.progressRel || job.polling) return;
+        var now = Date.now();
+        if (job.polledAt && now - job.polledAt < 1000) return;
+        job.polledAt = now;
+        job.polling = true;
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", "/?smsg=" + encodeURIComponent("progress:" + job.progressRel), true);
+        xhr.onload = function() {
+            job.polling = false;
+            if (!jobs[job.id] || jobs[job.id].mode === "done") return;
+            var text = String(xhr.responseText || "").trim();
+            if (!text || text === "wait") return;
+            var data;
+            try { data = JSON.parse(text); } catch (e) { return; }
+            if (!data) return;
+            if (data.phase === "error") {
+                endJob(job.id);
+                if (typeof toast !== "undefined") toast.err(8, "Stitch failed while checking the tracks.");
+                return;
+            }
+            if (typeof data.total !== "number") return;
+            var done = data.done || 0;
+            var convertDone = data.convertDone || 0;
+            if (job.phase === data.phase && job.tracksDone === done && job.convertDone === convertDone && job.convertTotal === (data.convertTotal || 0)) {
+                return;
+            }
+            job.phase = data.phase || "";
+            job.tracksDone = done;
+            job.tracksTotal = data.total;
+            job.convertDone = convertDone;
+            job.convertTotal = data.convertTotal || 0;
+            saveJobs();
+            renderJobs();
+        };
+        xhr.onerror = function() { job.polling = false; };
+        xhr.send();
+    }
+
+    function resumeStoredJobs() {
+        if (resumeStoredJobs.done) return;
+        resumeStoredJobs.done = true;
+        var raw = "";
+        try { raw = sessionStorage.getItem("vrc_jobs") || ""; } catch (e) { return; }
+        if (!raw) return;
+        var list = [];
+        try { list = JSON.parse(raw); } catch (e) { return; }
+        if (!Array.isArray(list)) return;
+        var i;
+        for (i = 0; i < list.length; i++) {
+            var saved = list[i];
+            if (!saved || !saved.id) continue;
+            if (saved.mode === "run" && saved.targetRel) {
+                if (saved.runAt && Date.now() - saved.runAt > JOB_MAX_MS) continue;
+                jobs[saved.id] = {
+                    id: saved.id,
+                    title: saved.title || "Working",
+                    kind: saved.kind || "full",
+                    mode: "run",
+                    runAt: saved.runAt || Date.now(),
+                    targetRel: saved.targetRel,
+                    baselineLen: typeof saved.baselineLen === "number" ? saved.baselineLen : -1,
+                    readyText: saved.readyText || "",
+                    progressRel: saved.progressRel || "",
+                    phase: saved.phase || "",
+                    tracksDone: saved.tracksDone || 0,
+                    tracksTotal: saved.tracksTotal || 0,
+                    convertDone: saved.convertDone || 0,
+                    convertTotal: saved.convertTotal || 0
+                };
+                watchOutput(saved.id);
+            } else if (saved.mode === "wait" && saved.resume && saved.resume.type === "convert") {
+                watchAndTranscodeBatch(
+                    [{ relPath: saved.resume.relPath, name: saved.resume.name }],
+                    saved.resume.mode,
+                    true
+                );
+            } else if (saved.mode === "wait" && saved.resume && saved.resume.type === "stitch" && saved.resume.paths && saved.resume.paths.length >= 2) {
+                watchAndStitchBatch(saved.resume.paths.map(function(rel) {
+                    return { relPath: rel, name: String(rel).split("/").pop() };
+                }), saved.resume.mode, saved.resume.targetName, true);
+            }
+        }
+        saveJobs();
+        armJobTick();
+        renderJobs();
     }
 
     function resetConvertButton(btnElement) {
@@ -791,10 +1466,20 @@
         var instant = mode === "avpro";
         var cmd = instant ? "convert-avpro:" : "convert:";
 
-        if (btnElement) {
-            btnElement.classList.add("vrc-working");
-            btnElement.innerHTML = "⏳ 0s";
-        }
+        var jobId = "file:" + cleanPath;
+        var jobKind = instant ? "avpro" : "full";
+        if (btnElement) btnElement.classList.add("vrc-working");
+        beginJob(jobId, {
+            title: instant
+                ? ('Copying "' + shortName + '" into an AVPro MP4')
+                : ('Converting "' + shortName + '" to MP4'),
+            kind: jobKind,
+            mode: "run",
+            btn: btnElement,
+            readyText: instant
+                ? ('✅ "' + shortName + '" ready (AVPro, audio copied)')
+                : ('✅ "' + shortName + '" ready for VRChat! (PCVR & Quest compatible)')
+        });
 
         if (typeof toast !== "undefined") {
             toast.ok(10, instant
@@ -802,51 +1487,30 @@
                 : '🎬 Converting "' + shortName + '" to MP4 (PCVR & Quest)...');
         }
 
-        var startedAt = Date.now();
+        // Remember the file that is already there so a refresh does not
+        // treat that old MP4 as the one this job is writing.
+        var baselineReady = false;
+        var hookReady = false;
+        function maybeWatch() {
+            if (!baselineReady || !hookReady || !jobs[jobId]) return;
+            jobs[jobId].targetRel = targetMp4;
+            saveJobs();
+            watchOutput(jobId);
+        }
+        headStatus("/" + encodePath(targetMp4) + "?t=" + Date.now(), function(status, len) {
+            if (jobs[jobId]) jobs[jobId].baselineLen = status === 200 ? len : -1;
+            baselineReady = true;
+            maybeWatch();
+        });
+
         var xhr = new XMLHttpRequest();
         xhr.open("POST", "/?smsg=" + cmd + encodeURIComponent(cleanPath), true);
         xhr.onload = function() {
-            var attempts = 0;
-            var pollTimer = setInterval(function() {
-                attempts++;
-                if (btnElement) {
-                    btnElement.innerHTML = "⏳ " + formatElapsed(Date.now() - startedAt);
-                }
-                var checkXhr = new XMLHttpRequest();
-                checkXhr.open("HEAD", "/" + encodePath(targetMp4) + "?t=" + Date.now(), true);
-                checkXhr.onload = function() {
-                    if (checkXhr.status === 200) {
-                        clearInterval(pollTimer);
-                        if (typeof toast !== "undefined") {
-                            toast.ok(7, instant
-                                ? '✅ "' + shortName + '" ready (AVPro, audio copied)'
-                                : '✅ "' + shortName + '" ready for VRChat! (PCVR & Quest compatible)');
-                        }
-                        setTimeout(function() {
-                            if (typeof treectl !== "undefined" && treectl.goto) {
-                                treectl.goto();
-                            } else {
-                                location.reload();
-                            }
-                        }, 1000);
-                    } else if (attempts >= MAX_POLLS) {
-                        clearInterval(pollTimer);
-                        resetConvertButton(btnElement);
-                        if (typeof toast !== "undefined") {
-                            toast.err(8, "Conversion did not finish within 60 minutes. Refresh the list in case it is still writing.");
-                        }
-                    }
-                };
-                checkXhr.onerror = function() {
-                    if (attempts >= MAX_POLLS) {
-                        clearInterval(pollTimer);
-                        resetConvertButton(btnElement);
-                    }
-                };
-                checkXhr.send();
-            }, POLL_MS);
+            hookReady = true;
+            maybeWatch();
         };
         xhr.onerror = function() {
+            endJob(jobId);
             resetConvertButton(btnElement);
             if (typeof toast !== "undefined") {
                 toast.err(5, 'Failed to start transcoding for "' + shortName + '"');
@@ -868,9 +1532,40 @@
             });
         }
 
+        var normName = normaliseMixFilename(requestedOutName);
+        var jobId = stitchJobId(baseDirRel, normName);
+        var jobKind = mode === "full" ? "stitch-full" : (mode === "avpro" ? "stitch-avpro" : "stitch");
+        beginJob(jobId, {
+            title: "Stitching " + ordered.length + " tracks",
+            kind: jobKind,
+            mode: "run",
+            phase: "check",
+            tracksTotal: ordered.length
+        });
+
         resolveUniqueMixPaths(baseDirRel, requestedOutName, function(outMp3Rel, outMp4Rel, outMp3Name) {
             var finalTargetRel = mode === "none" ? outMp3Rel : outMp4Rel;
             var finalLabel = finalTargetRel.split("/").pop();
+            var job = jobs[jobId];
+            if (job && job.mode !== "done") {
+                job.title = mode === "none"
+                    ? ('Stitching ' + ordered.length + ' tracks into "' + outMp3Name + '"')
+                    : (mode === "avpro"
+                        ? ('Stitching ' + ordered.length + ' tracks into "' + outMp3Name + '", then an AVPro MP4')
+                        : ('Stitching ' + ordered.length + ' tracks into "' + outMp3Name + '", then an MP4'));
+                job.readyText = mode === "avpro"
+                    ? ('✅ Mix "' + finalLabel + '" ready (AVPro, stitched & wrapped)')
+                    : (mode === "full"
+                        ? ('✅ Mix "' + finalLabel + '" ready for VRChat! (PCVR & Quest compatible)')
+                        : ('✅ Stitched audio mix "' + finalLabel + '" is ready!'));
+                job.targetRel = finalTargetRel;
+                job.baselineLen = -1;
+                job.progressRel = outMp3Rel;
+                if (!job.tracksTotal) job.tracksTotal = ordered.length;
+                if (!job.phase) job.phase = "check";
+                saveJobs();
+                renderJobs();
+            }
 
             if (typeof toast !== "undefined") {
                 var verb = mode === "avpro"
@@ -899,37 +1594,15 @@
                 xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
             }
             xhr.onload = function() {
-                var attempts = 0;
-                var pollTimer = setInterval(function() {
-                    attempts++;
-                    headStatus("/" + encodePath(finalTargetRel) + "?t=" + Date.now(), function(status) {
-                        if (status === 200) {
-                            clearInterval(pollTimer);
-                            if (typeof toast !== "undefined") {
-                                var readyMsg = mode === "avpro"
-                                    ? '✅ Mix "' + finalLabel + '" ready (AVPro, stitched & wrapped)'
-                                    : (mode === "full"
-                                        ? '✅ Mix "' + finalLabel + '" ready for VRChat! (PCVR & Quest compatible)'
-                                        : '✅ Stitched audio mix "' + finalLabel + '" is ready!');
-                                toast.ok(8, readyMsg);
-                            }
-                            setTimeout(function() {
-                                if (typeof treectl !== "undefined" && treectl.goto) {
-                                    treectl.goto();
-                                } else {
-                                    location.reload();
-                                }
-                            }, 1000);
-                        } else if (attempts >= MAX_POLLS) {
-                            clearInterval(pollTimer);
-                            if (typeof toast !== "undefined") {
-                                toast.err(8, "Stitching did not finish within 60 minutes. Refresh the list in case it is still writing.");
-                            }
-                        }
-                    });
-                }, POLL_MS);
+                if (jobs[jobId] && !jobs[jobId].targetRel) {
+                    jobs[jobId].targetRel = finalTargetRel;
+                    jobs[jobId].baselineLen = -1;
+                    saveJobs();
+                }
+                watchOutput(jobId);
             };
             xhr.onerror = function() {
+                endJob(jobId);
                 if (typeof toast !== "undefined") {
                     toast.err(5, 'Failed to start stitching for "' + outMp3Name + '"');
                 }
@@ -965,12 +1638,12 @@
         return dir0;
     }
 
-    function watchAndTranscodeBatch(audioFiles, mode) {
+    function watchAndTranscodeBatch(audioFiles, mode, quiet) {
         var items = normaliseBatchItems(audioFiles);
         if (!items.length) return;
         mode = mode === "avpro" ? "avpro" : "full";
 
-        if (typeof toast !== "undefined") {
+        if (!quiet && typeof toast !== "undefined") {
             var ready = mode === "avpro" ? "copy into an AVPro MP4" : "convert";
             toast.ok(8, items.length === 1
                 ? '🎬 Will ' + ready + ' "' + items[0].name + '" when the upload finishes'
@@ -979,13 +1652,21 @@
 
         items.forEach(function(item) {
             var fullPath = item.relPath;
+            var jobId = "file:" + fullPath;
             pendingTranscodes[fullPath] = { fn: item.name, addedAt: Date.now() };
+            beginJob(jobId, {
+                title: (mode === "avpro" ? "Waiting to copy " : "Waiting to convert ") + '"' + item.name + '"',
+                kind: mode === "avpro" ? "avpro" : "full",
+                mode: "wait",
+                resume: { type: "convert", relPath: fullPath, name: item.name, mode: mode }
+            });
 
             var attempts = 0;
             var maxWatchAttempts = 1800; // 30 minutes for a large upload to land
             function giveUp() {
                 clearInterval(watchTimer);
                 delete pendingTranscodes[fullPath];
+                endJob(jobId);
             }
             var watchTimer = setInterval(function() {
                 attempts++;
@@ -1021,7 +1702,7 @@
         });
     }
 
-    function watchAndStitchBatch(audioFiles, mode, requestedMixName) {
+    function watchAndStitchBatch(audioFiles, mode, requestedMixName, quiet) {
         var items = normaliseBatchItems(audioFiles);
         if (items.length < 2) {
             if (items.length === 1 && (mode === "avpro" || mode === "full")) {
@@ -1032,8 +1713,21 @@
         mode = (mode === "avpro" || mode === "full") ? mode : "none";
         var baseDirRel = commonDirOf(items.map(function(it) { return it.relPath; }), currentPwdRel());
         var targetName = normaliseMixFilename(requestedMixName || defaultMixName());
+        var stitchId = stitchJobId(baseDirRel, targetName);
+        beginJob(stitchId, {
+            title: "Waiting to stitch " + items.length + " tracks into \"" + targetName + "\"",
+            kind: mode === "full" ? "stitch-full" : (mode === "avpro" ? "stitch-avpro" : "stitch"),
+            mode: "wait",
+            resume: {
+                type: "stitch",
+                baseDirRel: baseDirRel,
+                targetName: targetName,
+                mode: mode,
+                paths: items.map(function(it) { return it.relPath; })
+            }
+        });
 
-        if (typeof toast !== "undefined") {
+        if (!quiet && typeof toast !== "undefined") {
             toast.ok(8, '🔀 Will stitch ' + items.length + ' audio files into "' + targetName + '" when all uploads finish');
         }
 
@@ -1056,8 +1750,11 @@
                     finished = true;
                     if (landedPaths.length >= 2) {
                         triggerStitch(baseDirRel, landedPaths, targetName, mode, "natural");
-                    } else if (typeof toast !== "undefined") {
-                        toast.err(6, "Stitch aborted: fewer than 2 audio files completed upload.");
+                    } else {
+                        endJob(stitchId);
+                        if (typeof toast !== "undefined") {
+                            toast.err(6, "Stitch aborted: fewer than 2 audio files completed upload.");
+                        }
                     }
                 }
             }
@@ -1607,12 +2304,43 @@
 
             a.parentNode.appendChild(tag);
         }
+        bindFileSelect();
+    }
+
+    var refreshStitchMenu = function() {};
+    var bindFileSelect = function() {};
+    var keptSelIds = [];
+
+    document.addEventListener("contextmenu", function() {
+        keptSelIds = [];
+        var rows = document.querySelectorAll("#files tbody tr.sel");
+        for (var i = 0; i < rows.length; i++) {
+            var link = rows[i].querySelector("td:nth-child(2) > a[id]");
+            if (link) keptSelIds.push(link.id);
+        }
+    }, true);
+
+    function hookStitchMenu() {
+        var wrap = document.getElementById("wrap");
+        var menu = document.getElementById("rcm");
+        if (!wrap || !menu || wrap._vrcStitchHook || typeof wrap.oncontextmenu !== "function") return;
+        if (typeof menu._vrcUpdateStitch !== "function") return;
+        var prev = wrap.oncontextmenu;
+        wrap._vrcStitchHook = true;
+        wrap.oncontextmenu = function(e) {
+            var ret = prev.call(this, e);
+            menu._vrcUpdateStitch(true);
+            return ret;
+        };
     }
 
     // 5. Context Menu (#rcm)
     function setupRcm() {
         var rcm = document.getElementById("rcm");
-        if (!rcm || document.getElementById("rvrc")) return;
+        if (!rcm || document.getElementById("rvrc")) {
+            hookStitchMenu();
+            return;
+        }
 
         var rvrc = document.createElement("a");
         rvrc.id = "rvrc";
@@ -1642,18 +2370,39 @@
         }
 
         function selectedAudioList() {
-            var rows = document.querySelectorAll("#files tbody tr.sel");
             var items = [];
+            var seen = {};
+            function add(name, href, row) {
+                var base = decodeName(name || "").split("?")[0].split("/").pop();
+                if (!isAudio(base) || seen[base]) return;
+                seen[base] = true;
+                items.push({
+                    path: getRelativePath(href || base),
+                    name: base,
+                    btn: row ? row.querySelector(".cparty-vrc-btn") : null
+                });
+            }
+            var rows = document.querySelectorAll("#files tbody tr.sel");
             for (var i = 0; i < rows.length; i++) {
                 var link = rows[i].querySelector("td:nth-child(2) > a[href]");
                 if (!link) continue;
-                var name = (link.textContent || link.getAttribute("href") || "").trim();
-                if (!isAudio(name)) continue;
-                items.push({
-                    path: getRelativePath(link.getAttribute("href") || name),
-                    name: name,
-                    btn: rows[i].querySelector(".cparty-vrc-btn")
-                });
+                add(link.textContent, link.getAttribute("href"), rows[i]);
+            }
+            if (items.length < 2 && typeof msel !== "undefined" && msel.getsel) {
+                try {
+                    var sel = msel.getsel() || [];
+                    for (var j = 0; j < sel.length; j++) {
+                        if (sel[j].isd) continue;
+                        var row = sel[j].id && document.getElementById(sel[j].id);
+                        row = row ? row.closest("tr") : null;
+                        var href = sel[j].vp;
+                        if (!href && row) {
+                            var rowLink = row.querySelector("td:nth-child(2) > a[href]");
+                            href = rowLink ? rowLink.getAttribute("href") : "";
+                        }
+                        add(sel[j].fn, href, row);
+                    }
+                } catch (err) {}
             }
             return items;
         }
@@ -1670,24 +2419,50 @@
             return items[0];
         }
 
-        function updateStitchMenuVisibility() {
-            var items = selectedAudioList();
-            if (items.length >= 2) {
-                rstitch.classList.remove("hide");
-                rstitch.innerHTML = "🔀 Stitch " + items.length + " selected audio...";
-            } else {
-                rstitch.classList.add("hide");
+        function restoreKeptSelection() {
+            if (keptSelIds.length < 2) return;
+            for (var i = 0; i < keptSelIds.length; i++) {
+                var link = document.getElementById(keptSelIds[i]);
+                var row = link && link.closest("tr");
+                if (row) row.classList.add("sel");
             }
         }
 
-        if (typeof MutationObserver !== "undefined") {
-            var rcmObs = new MutationObserver(function() {
-                if (rcm.style.display === "block") {
-                    updateStitchMenuVisibility();
-                }
-            });
-            rcmObs.observe(rcm, { attributes: true, attributeFilter: ["style"] });
+        function updateStitchMenuVisibility(restore) {
+            if (restore) restoreKeptSelection();
+            var items = selectedAudioList();
+            if (items.length >= 2) {
+                rstitch.classList.remove("hide");
+                rstitch.style.display = "block";
+                rstitch.innerHTML = "🔀 Stitch " + items.length + " selected audio...";
+                if (rvrc.nextSibling !== rstitch) rcm.insertBefore(rstitch, rvrc.nextSibling);
+            } else {
+                rstitch.classList.add("hide");
+                rstitch.style.display = "none";
+            }
         }
+
+        // Ctrl+click or Shift+click on the name selects it. A plain click still opens it.
+        bindFileSelect = function() {
+            var links = document.querySelectorAll("#files tbody td:nth-child(2) > a[href]");
+            for (var i = 0; i < links.length; i++) {
+                if (links[i]._vrcSel) continue;
+                links[i]._vrcSel = true;
+                links[i].addEventListener("click", function(e) {
+                    if (!e.ctrlKey && !e.metaKey && !e.shiftKey) return;
+                    var tr = this.closest("tr");
+                    var sizeCell = tr && tr.querySelector("td:nth-child(3)");
+                    if (!sizeCell || !sizeCell.onclick) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    sizeCell.onclick.call(sizeCell, e);
+                }, true);
+            }
+        };
+        rcm._vrcUpdateStitch = updateStitchMenuVisibility;
+        refreshStitchMenu = updateStitchMenuVisibility;
+        bindFileSelect();
+        hookStitchMenu();
 
         rvrc.onclick = function(e) {
             e.preventDefault();
@@ -1741,7 +2516,7 @@
             }).join("");
 
             var mixFirstHtml = hasExistingMix
-                ? '<label class="vrc-opt-row" style="margin-bottom:6px;color:#fde68a;">' +
+                ? '<label class="vrc-opt-row" style="margin-bottom:6px;color:#ff6b6b;">' +
                   '<input type="checkbox" id="vrc_stitch_mix_first" checked> ' +
                   '<span>Place existing mix first (append new tracks)</span>' +
                   '</label>'
@@ -1759,7 +2534,7 @@
                 '<div class="vrc-stitch-opts">' +
                 '<label class="vrc-opt-row" style="color:#86efac;"><input type="radio" name="vrc_stitch_mode" value="avpro" checked> ⚡ Also wrap into Instant AVPro MP4</label>' +
                 '<label class="vrc-opt-row" style="color:#93c5fd;"><input type="radio" name="vrc_stitch_mode" value="full"> 🎬 Also convert to Universal MP4 (PCVR &amp; Quest)</label>' +
-                '<label class="vrc-opt-row" style="color:#fcd34d;"><input type="radio" name="vrc_stitch_mode" value="none"> 🔀 Audio mix only (.mp3, no video)</label>' +
+                '<label class="vrc-opt-row" style="color:#ff6b6b;"><input type="radio" name="vrc_stitch_mode" value="none"> 🔀 Audio mix only (.mp3, no video)</label>' +
                 '</div>' +
                 '</div>';
 
@@ -1835,10 +2610,12 @@
         document.addEventListener("DOMContentLoaded", function() {
             init();
             checkPendingBup();
+            resumeStoredJobs();
         });
     } else {
         init();
         checkPendingBup();
+        resumeStoredJobs();
     }
 
     setInterval(init, 500);

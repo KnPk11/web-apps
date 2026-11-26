@@ -16,6 +16,11 @@ if [[ -z "$ARG" ]]; then
     exit 0
 fi
 
+# These are answered by the lifetime hook. Do not treat them as a file.
+case "$ARG" in
+    progress:*|life:*|gap:*|lame:*) exit 0 ;;
+esac
+
 LOG_FILE="/var/log/copyparty-vrchat.log"
 MEDIA_ROOT="/opt/web-apps-private/copyparty/media-drop"
 UP2K_DB="${MEDIA_ROOT}/.hist/up2k.db"
@@ -247,8 +252,125 @@ cleanup() {
     if [[ ${#CLEANUP_FILES[@]} -gt 0 ]]; then
         rm -f "${CLEANUP_FILES[@]}"
     fi
+    rm -rf "/dev/shm/copyparty-stitch-$$"
 }
 trap cleanup EXIT
+
+# Copy a leading run of concat inputs into /dev/shm so the eMMC can write
+# the mix without reading those tracks at the same time. The budget is
+# MemAvailable minus 128 MB, also capped by free tmpfs. A file that does
+# not fit entirely is left on disk, and so is everything after it.
+stage_concat_ram() {
+    local staged tag path
+    staged=$(python3 - "$list_file" "$$" << 'PY' || true
+import os, shutil, sys
+
+list_file, pid = sys.argv[1], sys.argv[2]
+BUFFER = 128 * 1024 * 1024
+
+def mem_available():
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        return 0
+    return 0
+
+def shm_available():
+    try:
+        st = os.statvfs("/dev/shm")
+    except OSError:
+        return 0
+    return st.f_bavail * st.f_frsize
+
+def unescape(body):
+    if len(body) >= 2 and body[0] == "'" and body[-1] == "'":
+        return body[1:-1].replace("'\\''", "'")
+    return body
+
+override = os.environ.get("STITCH_RAM_BUDGET")
+if override:
+    budget = int(override)
+else:
+    budget = min(mem_available(), shm_available()) - BUFFER
+if budget < 8 * 1024 * 1024 and not override:
+    raise SystemExit(0)
+try:
+    lines = open(list_file, encoding="utf-8").read().splitlines()
+except OSError:
+    raise SystemExit(0)
+
+paths = []
+for line in lines:
+    raw = line.strip()
+    if raw.startswith("file "):
+        paths.append(unescape(raw[5:].strip()))
+    else:
+        paths.append(None)
+
+dest_dir = "/dev/shm/copyparty-stitch-%s" % pid
+if os.path.isdir(dest_dir):
+    shutil.rmtree(dest_dir, ignore_errors=True)
+os.makedirs(dest_dir, 0o700, exist_ok=True)
+used = 0
+staged = []
+for index, src in enumerate(paths):
+    if not src or not os.path.isfile(src):
+        break
+    if src.startswith("/dev/shm/"):
+        continue
+    try:
+        size = os.path.getsize(src)
+    except OSError:
+        break
+    if size <= 0 or used + size > budget:
+        break
+    dest = os.path.join(dest_dir, "%04d.mp3" % index)
+    try:
+        shutil.copyfile(src, dest)
+    except OSError:
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        break
+    if os.path.getsize(dest) != size:
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        break
+    paths[index] = dest
+    staged.append(dest)
+    used += size
+
+if not staged:
+    try:
+        os.rmdir(dest_dir)
+    except OSError:
+        pass
+    raise SystemExit(0)
+
+with open(list_file, "w", encoding="utf-8") as handle:
+    for src in paths:
+        if src:
+            handle.write("file '%s'\n" % src.replace("'", "'\\''"))
+print("OK\t%d\t%d" % (len(staged), used))
+for dest in staged:
+    print("RAM\t%s" % dest)
+PY
+)
+    [[ -n "$staged" ]] || return 0
+    while IFS=$'\t' read -r tag path bytes; do
+        if [[ "$tag" == "RAM" && -n "$path" ]]; then
+            CLEANUP_FILES+=("$path")
+        elif [[ "$tag" == "OK" && "${path:-0}" != "0" ]]; then
+            log "Read ${path} tracks ($(( ${bytes:-0} / 1024 / 1024 )) MB) into RAM before writing the mix"
+        fi
+    done <<< "$staged"
+}
 
 convert_audio_to_avpro_mp4() {
     local src="$1"
@@ -318,7 +440,44 @@ convert_audio_to_full_mp4() {
         log "Audio stream is '$acodec'; encoding to Quest-compliant AAC-LC (threads=${threads})"
     fi
 
-    if run_ffmpeg -hide_banner -loglevel error -threads "$threads" -y \
+    # One minute of the still, with the same H.264 settings the players
+    # already accept. The long job copies those frames. A single frame
+    # stretched to the whole mix is not used, because Quest and AVPro can
+    # stop when the video track is one sample.
+    local cover_clip audio_dur clip_dur loops wrapped
+    cover_clip=$(mktemp --suffix=.mp4)
+    CLEANUP_FILES+=("$cover_clip")
+    wrapped=0
+    if timeout --foreground 90 ffmpeg -hide_banner -loglevel error -threads 1 -y \
+        -framerate 1 -loop 1 -t 60 -i "$cover_img" \
+        -vf "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0x0f111a,format=yuv420p,setsar=1" \
+        -c:v libx264 -tune stillimage -preset ultrafast -profile:v baseline -level 4.0 -pix_fmt yuv420p -color_range tv \
+        -g 600 -keyint_min 600 -an "$cover_clip" 2>/dev/null && [[ -s "$cover_clip" ]]; then
+        audio_dur=$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$src" 2>/dev/null || echo "")
+        clip_dur=$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$cover_clip" 2>/dev/null || echo "")
+        loops=$(python3 -c 'import math,sys
+try:
+    audio=float(sys.argv[1]); clip=float(sys.argv[2])
+except ValueError:
+    raise SystemExit(1)
+if audio<=0 or clip<=0:
+    raise SystemExit(1)
+print(max(0, math.ceil(audio / clip) - 1))' "$audio_dur" "$clip_dur" 2>/dev/null || echo "")
+        if [[ -n "$loops" ]] && run_ffmpeg -hide_banner -loglevel error -threads "$threads" -y \
+            -stream_loop "$loops" -i "$cover_clip" \
+            -i "$src" \
+            -map 0:v:0 -map 1:a:0 \
+            -c:v copy \
+            "${audio_opts[@]}" \
+            -t "$audio_dur" -shortest \
+            -movflags +faststart \
+            "$tmp_out"; then
+            wrapped=1
+            log "Cover encoded once and copied for the length of the mix"
+        fi
+    fi
+
+    if [[ "$wrapped" == 0 ]] && run_ffmpeg -hide_banner -loglevel error -threads "$threads" -y \
         -framerate 1 -loop 1 -i "$cover_img" \
         -i "$src" \
         -map 0:v:0 -map 1:a:0 \
@@ -328,6 +487,11 @@ convert_audio_to_full_mp4() {
         -shortest -fflags +shortest \
         -movflags +faststart \
         "$tmp_out"; then
+        wrapped=1
+        log "Cover copy was not used; encoded the still for the full mix"
+    fi
+
+    if [[ "$wrapped" == 1 ]]; then
 
         mv -f "$tmp_out" "$dst"
         chown k:k "$dst" 2>/dev/null || true
@@ -347,7 +511,7 @@ handle_stitch() {
     local b64="$1"
     local parsed
     parsed=$(python3 - "$b64" "$MEDIA_ROOT" "$AUDIO_EXTS" << 'PY'
-import base64, datetime, json, os, re, sys
+import base64, datetime, json, os, re, secrets, sys
 
 b64, root, exts_raw = sys.argv[1:]
 allowed_exts = set(exts_raw.split())
@@ -407,9 +571,15 @@ if len(resolved) < 2:
 if sort_mode != "preserve":
     resolved.sort(key=natural_key)
 
+def mix_token():
+    # Letters and digits, skipping 0, 1, and l so the suffix is easy to read.
+    alphabet = "abcdefghijkmnopqrstuvwxyz23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(6))
+
 def mix_stem():
-    # Leading ! sorts before letters and numbers in the file list.
-    return f"!Mix-{datetime.date.today().isoformat()}"
+    # Leading ! sorts before letters and numbers. The suffix stops the
+    # public playback link from being the date alone.
+    return f"!Mix-{datetime.date.today().isoformat()}-{mix_token()}"
 
 raw_out = os.path.basename(str(data.get("out") or "").strip())
 if not raw_out:
@@ -418,10 +588,9 @@ stem = os.path.splitext(raw_out)[0].strip() or mix_stem()
 stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", stem).strip(". ")
 if not stem:
     stem = mix_stem()
-# An already-open page still sends the old automatic name.
-old_auto = re.fullmatch(r"mix-(\d{4}-\d{2}-\d{2}(?:-\d+)?)", stem, re.IGNORECASE)
-if old_auto:
-    stem = "!Mix-" + old_auto.group(1)
+# An open page, or an old client, may still send the guessable date name.
+if re.fullmatch(r"!?mix-\d{4}-\d{2}-\d{2}(?:-\d+)?", stem, re.IGNORECASE):
+    stem = mix_stem()
 
 def collides(candidate_stem):
     if os.path.exists(os.path.join(target_dir, candidate_stem + ".mp3")):
@@ -477,7 +646,6 @@ PY
         if ! wait_for_finished_upload "$src"; then
             exit 0
         fi
-        clamp_public_clock "$src"
     done
 
     # Inherit the upload clock and uploader from the most recent track in the batch
@@ -548,23 +716,174 @@ PY
     # libmp3lame encodes one file on one core. -threads does not spread a
     # single MP3 across CPUs. Copy every track that is already the majority
     # MP3 shape, and re-encode only the odd ones, one file per core.
-    local prep_err kind encoded copied target_sr target_ch workers
+    local prep_err kind encoded copied cached target_sr target_ch workers stitch_gap
     prep_err=$(mktemp)
     CLEANUP_FILES+=("$prep_err")
+    stitch_gap=$(/usr/local/bin/copyparty-lifetime-policy.sh --gap 2>/dev/null || true)
+    if ! [[ "$stitch_gap" =~ ^[0-9]+$ ]]; then
+        stitch_gap=0
+    fi
+    # 7 is fast, 5 is the normal encoder, 2 is slower and a bit cleaner.
+    lame_level=$(/usr/local/bin/copyparty-lifetime-policy.sh --lame 2>/dev/null || true)
+    if ! [[ "$lame_level" =~ ^[257]$ ]]; then
+        lame_level=5
+    fi
+    # Same relative path the page polls with progress:<path>.
+    stitch_rel=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$out_mp3" "$MEDIA_ROOT")
+    progress_py() {
+        python3 - "$@" << 'PY'
+import hashlib, json, os, sys
+cmd, rel = sys.argv[1], sys.argv[2]
+rel = rel.replace("\\", "/").strip().strip("/")
+if not rel or ".." in rel.split("/"):
+    raise SystemExit(0)
+directory = "/tmp/copyparty-vrc-progress"
+path = os.path.join(directory, hashlib.sha256(rel.encode("utf-8")).hexdigest() + ".json")
+if cmd == "clear":
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    raise SystemExit(0)
+phase = sys.argv[3] if len(sys.argv) > 3 else "join"
+os.makedirs(directory, 0o755, exist_ok=True)
+try:
+    data = json.loads(open(path, encoding="utf-8").read())
+except (OSError, ValueError):
+    data = {}
+data["phase"] = phase
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as handle:
+    json.dump(data, handle, separators=(",", ":"))
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)
+PY
+    }
+    progress_py clear "$stitch_rel" || true
     prepare_concat() {
         local force="${1:-0}"
         local prep tag path
-        if ! prep=$(FORCE_REENCODE="$force" nice -n 15 timeout --foreground 10800 \
+        if ! prep=$(FORCE_REENCODE="$force" STITCH_GAP="$stitch_gap" STITCH_REL="$stitch_rel" LAME_LEVEL="$lame_level" nice -n 15 timeout --foreground 10800 \
             python3 - "$list_file" "$out_dir" "$out_base" "${SRC_FILES[@]}" << 'PY' 2>>"$prep_err"
-import os, subprocess, sys
+import hashlib, json, os, shutil, subprocess, sys, threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 list_file, out_dir, out_base = sys.argv[1:4]
 sources = sys.argv[4:]
 force = os.environ.get("FORCE_REENCODE") == "1"
+stitch_rel = (os.environ.get("STITCH_REL") or "").replace("\\", "/").strip().strip("/")
+try:
+    gap = int(os.environ.get("STITCH_GAP") or "0")
+except ValueError:
+    gap = 0
+gap = max(0, min(gap, 60))
+lame_level = os.environ.get("LAME_LEVEL") or "5"
+if lame_level not in ("2", "5", "7"):
+    lame_level = "5"
+
+progress_lock = threading.Lock()
+progress_state = {
+    "phase": "check",
+    "done": 0,
+    "total": len(sources),
+    "convertDone": 0,
+    "convertTotal": 0,
+}
+
+def write_progress():
+    if not stitch_rel or ".." in stitch_rel.split("/"):
+        return
+    directory = "/tmp/copyparty-vrc-progress"
+    path = os.path.join(directory, hashlib.sha256(stitch_rel.encode("utf-8")).hexdigest() + ".json")
+    os.makedirs(directory, 0o755, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(progress_state, handle, separators=(",", ":"))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+# Layer III bitrate tables, index 0 and 15 unused. MPEG1, then MPEG2/2.5.
+_L3_BR_V1 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+_L3_BR_V2 = (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
+
+def _mp3_header(buf, at):
+    """Return (sample_rate, channels, frame_bytes) for a Layer III header."""
+    if at < 0 or at + 4 > len(buf):
+        return None
+    b0, b1, b2, b3 = buf[at], buf[at + 1], buf[at + 2], buf[at + 3]
+    if b0 != 0xFF or (b1 & 0xE0) != 0xE0:
+        return None
+    version = (b1 >> 3) & 0x3
+    layer = (b1 >> 1) & 0x3
+    # Layer bits 01 are Layer III. Version 01 is reserved.
+    if version == 1 or layer != 1:
+        return None
+    br_idx = (b2 >> 4) & 0xF
+    sr_idx = (b2 >> 2) & 0x3
+    pad = (b2 >> 1) & 0x1
+    if br_idx in (0, 15) or sr_idx == 3 or (b3 & 0x3) == 2:
+        return None
+    if version == 3:
+        rate = (44100, 48000, 32000)[sr_idx]
+        bitrate = _L3_BR_V1[br_idx] * 1000
+        frame_len = (144 * bitrate) // rate + pad
+    elif version == 2:
+        rate = (22050, 24000, 16000)[sr_idx]
+        bitrate = _L3_BR_V2[br_idx] * 1000
+        frame_len = (72 * bitrate) // rate + pad
+    elif version == 0:
+        rate = (11025, 12000, 8000)[sr_idx]
+        bitrate = _L3_BR_V2[br_idx] * 1000
+        frame_len = (72 * bitrate) // rate + pad
+    else:
+        return None
+    if frame_len < 24:
+        return None
+    channels = 1 if ((b3 >> 6) & 0x3) == 3 else 2
+    return rate, channels, frame_len
+
+def mp3_header_shape(path):
+    """Sample rate and channels from the first MP3 frame, or None.
+
+    ffprobe is a large program to start on this Atom, and the stitch used
+    to start it once per track. A matching MP3 only needs the frame header.
+    Anything that is not a clear Layer III file returns None so the caller
+    can fall back to ffprobe.
+    """
+    try:
+        with open(path, "rb") as handle:
+            prefix = handle.read(10)
+            if len(prefix) >= 10 and prefix[:3] == b"ID3" and prefix[3] in (2, 3, 4):
+                size = ((prefix[6] & 0x7F) << 21) | ((prefix[7] & 0x7F) << 14) | ((prefix[8] & 0x7F) << 7) | (prefix[9] & 0x7F)
+                footer = 10 if prefix[5] & 0x10 else 0
+                handle.seek(10 + size + footer)
+            else:
+                handle.seek(0)
+            blob = handle.read(131072)
+    except OSError:
+        return None
+    limit = len(blob) - 4
+    at = 0
+    while at < limit:
+        if blob[at] != 0xFF:
+            at += 1
+            continue
+        info = _mp3_header(blob, at)
+        if not info:
+            at += 1
+            continue
+        rate, channels, frame_len = info
+        # A second valid header one frame later rejects a chance sync in a tag.
+        if _mp3_header(blob, at + frame_len):
+            return "mp3", str(rate), str(channels)
+        at += 1
+    return None
 
 def probe(path):
+    hit = mp3_header_shape(path)
+    if hit:
+        return hit
     proc = subprocess.run(
         [
             "ffprobe", "-v", "error", "-select_streams", "a:0",
@@ -583,7 +902,13 @@ def probe(path):
         parts.append("")
     return parts[0], parts[1], parts[2]
 
-probes = [probe(p) for p in sources]
+probes = []
+write_progress()
+for index, src in enumerate(sources, 1):
+    probes.append(probe(src))
+    with progress_lock:
+        progress_state["done"] = index
+        write_progress()
 shapes = [(sr, ch) for codec, sr, ch in probes if codec == "mp3" and sr and ch]
 if shapes:
     counts = Counter(shapes)
@@ -610,39 +935,221 @@ for i, (src, spec) in enumerate(zip(sources, probes)):
     tmps.append(dest)
     jobs.append((src, dest))
 
+# Re-encoded tracks are kept here, keyed by path, size, mtime, and the
+# target rate. 500 MB, then the files unused the longest are removed.
+CACHE_DIR = "/opt/web-apps-private/copyparty/encode-cache"
+CACHE_MAX = 500 * 1024 * 1024
+cache_lock = threading.Lock()
+
+# Odd tracks are re-encoded near their own bitrate, not a fixed 256.
+# Steps are the MPEG-1 Layer III rates. A low sample-rate target cannot
+# hold the top rates, so those stop at 160. Unknown stays at 256.
+MP3_STEPS = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
+_kbps_cache = {}
+
+def snap_mp3_kbps(bps):
+    low = str(target_sr) in ("8000", "11025", "12000", "16000", "22050", "24000")
+    ceiling = 160 if low else 320
+    steps = [step for step in MP3_STEPS if step <= ceiling]
+    if not bps or bps < 16000:
+        return 256 if 256 in steps else steps[-1]
+    kbps = bps / 1000.0
+    return min(steps, key=lambda step: (abs(step - kbps), step))
+
+def source_bps(path):
+    for args in (
+        ["-select_streams", "a:0", "-show_entries", "stream=bit_rate"],
+        ["-show_entries", "format=bit_rate"],
+    ):
+        proc = subprocess.run(
+            ["ffprobe", "-v", "error", *args, "-of", "default=nw=1:nk=1", path],
+            capture_output=True, text=True,
+        )
+        raw = ""
+        for line in (proc.stdout or "").splitlines():
+            if line.strip():
+                raw = line.strip()
+                break
+        if raw.isdigit() and int(raw) >= 8000:
+            return int(raw)
+    return 0
+
+def bitrate_for(src):
+    if src not in _kbps_cache:
+        _kbps_cache[src] = snap_mp3_kbps(source_bps(src))
+    return _kbps_cache[src]
+
+def cache_file(src):
+    st = os.stat(src)
+    raw = "%s\0%s\0%s\0%s\0%s\0%s\0%s" % (
+        os.path.abspath(src), st.st_size, getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)),
+        target_sr, target_ch, str(bitrate_for(src)), lame_level,
+    )
+    name = hashlib.sha256(raw.encode("utf-8", "surrogateescape")).hexdigest() + ".mp3"
+    return os.path.join(CACHE_DIR, name)
+
+def cache_usable(path):
+    try:
+        if os.path.getsize(path) <= 0:
+            return False
+    except OSError:
+        return False
+    return mp3_header_shape(path) == ("mp3", str(target_sr), str(target_ch))
+
+def place_cached(src, dest):
+    if force:
+        return False
+    path = cache_file(src)
+    if not cache_usable(path):
+        return False
+    try:
+        if os.path.lexists(dest):
+            os.remove(dest)
+        try:
+            os.link(path, dest)
+        except OSError:
+            shutil.copyfile(path, dest)
+        os.utime(path, None)
+    except OSError:
+        return False
+    return os.path.isfile(dest) and os.path.getsize(dest) > 0
+
+def prune_cache():
+    entries = []
+    total = 0
+    try:
+        names = os.listdir(CACHE_DIR)
+    except OSError:
+        return
+    for name in names:
+        if not name.endswith(".mp3"):
+            continue
+        path = os.path.join(CACHE_DIR, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        total += st.st_size
+        entries.append((st.st_mtime, path, st.st_size))
+    if total <= CACHE_MAX:
+        return
+    entries.sort()
+    for _mtime, path, size in entries:
+        if total <= CACHE_MAX:
+            break
+        try:
+            os.remove(path)
+        except OSError:
+            continue
+        total -= size
+
+def store_cache(src, dest):
+    try:
+        size = os.path.getsize(dest)
+    except OSError:
+        return
+    if size <= 0 or size > CACHE_MAX:
+        return
+    path = cache_file(src)
+    tmp = path + ".tmp.%s" % os.getpid()
+    with cache_lock:
+        try:
+            os.makedirs(CACHE_DIR, 0o755, exist_ok=True)
+            shutil.copyfile(dest, tmp)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return
+        prune_cache()
+
+real_jobs = []
+cache_hits = 0
+for src, dest in jobs:
+    if place_cached(src, dest):
+        cache_hits += 1
+    else:
+        real_jobs.append((src, dest))
+
 def encode(job):
     src, dest = job
     proc = subprocess.run(
         [
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-i", src, "-vn", "-ac", target_ch, "-ar", target_sr,
-            "-c:a", "libmp3lame", "-b:a", "256k", dest,
+            "-c:a", "libmp3lame", "-compression_level", lame_level, "-b:a", "%dk" % bitrate_for(src), dest,
         ],
         capture_output=True, text=True,
     )
     if proc.returncode != 0 or not os.path.isfile(dest) or os.path.getsize(dest) == 0:
         err = (proc.stderr or proc.stdout or "empty encode").strip().replace("\n", " ")[-400:]
         raise RuntimeError(f"{os.path.basename(src)}: {err}")
+    store_cache(src, dest)
+    with progress_lock:
+        progress_state["convertDone"] += 1
+        progress_state["done"] = (progress_state["total"] - progress_state["convertTotal"]) + progress_state["convertDone"]
+        write_progress()
 
-workers = min(len(jobs), os.cpu_count() or 1) if jobs else 0
-if jobs:
+workers = min(len(real_jobs), os.cpu_count() or 1) if real_jobs else 0
+copied_ready = len(sources) - len(real_jobs)
+with progress_lock:
+    progress_state["convertTotal"] = len(real_jobs)
+    progress_state["convertDone"] = 0
+    progress_state["done"] = copied_ready
+    progress_state["phase"] = "convert" if real_jobs else "join"
+    write_progress()
+if real_jobs:
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = [pool.submit(encode, job) for job in jobs]
+        futures = [pool.submit(encode, job) for job in real_jobs]
         for fut in as_completed(futures):
             fut.result()
+
+silence = None
+if gap > 0 and len(finals) >= 2:
+    silence = os.path.join(out_dir, ".%s.gap.%s.mp3" % (out_base, os.getpid()))
+    layout = "mono" if str(target_ch) == "1" else "stereo"
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-t", str(gap),
+            "-i", "anullsrc=r=%s:cl=%s" % (target_sr, layout),
+            "-vn", "-ac", str(target_ch), "-ar", str(target_sr),
+            "-c:a", "libmp3lame", "-compression_level", lame_level, "-b:a", "256k", silence,
+        ],
+        capture_output=True, text=True,
+    )
+    if proc.returncode != 0 or not os.path.isfile(silence) or os.path.getsize(silence) == 0:
+        err = (proc.stderr or proc.stdout or "empty silence").strip().replace("\n", " ")[-400:]
+        raise RuntimeError("silence: %s" % err)
+    tmps.append(silence)
+    spaced = []
+    for i, path in enumerate(finals):
+        if i:
+            spaced.append(silence)
+        spaced.append(path)
+    finals = spaced
 
 with open(list_file, "w", encoding="utf-8") as fh:
     for path in finals:
         fh.write("file '%s'\n" % path.replace("'", "'\\''"))
 
+with progress_lock:
+    progress_state["phase"] = "join"
+    progress_state["done"] = len(sources)
+    progress_state["convertDone"] = progress_state["convertTotal"]
+    write_progress()
+
 copied = len(sources) - len(jobs)
-if not jobs:
+if not real_jobs:
     kind = "copy"
-elif copied:
+elif copied or cache_hits:
     kind = "partial"
 else:
     kind = "reencode"
-print(f"OK\t{kind}\t{len(jobs)}\t{copied}\t{target_sr}\t{target_ch}\t{workers}")
+print(f"OK\t{kind}\t{len(real_jobs)}\t{copied}\t{target_sr}\t{target_ch}\t{workers}\t{cache_hits}")
 for path in tmps:
     print(f"TMP\t{path}")
 PY
@@ -652,10 +1159,11 @@ PY
         kind=""
         encoded=0
         copied=0
+        cached=0
         target_sr=""
         target_ch=""
         workers=0
-        while IFS=$'\t' read -r tag a b c d e f; do
+        while IFS=$'\t' read -r tag a b c d e f g; do
             if [[ "$tag" == "OK" ]]; then
                 kind="$a"
                 encoded="$b"
@@ -663,6 +1171,7 @@ PY
                 target_sr="$d"
                 target_ch="$e"
                 workers="$f"
+                cached="${g:-0}"
             elif [[ "$tag" == "TMP" && -n "$a" ]]; then
                 CLEANUP_FILES+=("$a")
             fi
@@ -671,20 +1180,29 @@ PY
     }
 
     if ! prepare_concat 0; then
+        progress_py phase "$stitch_rel" error || true
         detail=$(tr '\n' ' ' < "$prep_err" | tail -c 800)
         log "ERROR: failed to prepare tracks for '$out_mp3' ${detail}"
         rm -f "$tmp_mp3"
         exit 0
     fi
 
+    local gap_note="" cache_note=""
+    if [[ "$stitch_gap" != "0" ]]; then
+        gap_note=", ${stitch_gap}s silence between tracks"
+    fi
+    if [[ "${cached:-0}" != "0" ]]; then
+        cache_note=", ${cached} from cache"
+    fi
     if [[ "$kind" == "copy" ]]; then
-        log "Stitching ${#SRC_FILES[@]} uniform MP3 tracks via fast stream copy"
+        log "Stitching ${#SRC_FILES[@]} uniform MP3 tracks via fast stream copy${cache_note}${gap_note}"
     elif [[ "$kind" == "partial" ]]; then
-        log "Stitching ${#SRC_FILES[@]} tracks: copying ${copied}, re-encoding ${encoded} odd track(s) to ${target_sr}Hz ${target_ch}ch 256k MP3 on ${workers} core(s)"
+        log "Stitching ${#SRC_FILES[@]} tracks: copying ${copied}${cache_note}, re-encoding ${encoded} odd track(s) to ${target_sr}Hz ${target_ch}ch MP3 near each file's bitrate on ${workers} core(s)${gap_note}"
     else
-        log "Stitching ${#SRC_FILES[@]} tracks by re-encoding each file to ${target_sr}Hz ${target_ch}ch 256k MP3 on ${workers} core(s), then stream copy"
+        log "Stitching ${#SRC_FILES[@]} tracks by re-encoding each file to ${target_sr}Hz ${target_ch}ch MP3 near each file's bitrate on ${workers} core(s), then stream copy${gap_note}"
     fi
 
+    stage_concat_ram
     if ! run_ffmpeg -hide_banner -loglevel error -y \
         -f concat -safe 0 -i "$list_file" \
         -vn -map 0:a:0 -c:a copy "$tmp_mp3"; then
@@ -697,12 +1215,14 @@ PY
         rm -f "$tmp_mp3"
         : > "$prep_err"
         if ! prepare_concat 1; then
+            progress_py phase "$stitch_rel" error || true
             detail=$(tr '\n' ' ' < "$prep_err" | tail -c 800)
             log "ERROR: failed to re-encode tracks for '$out_mp3' ${detail}"
             rm -f "$tmp_mp3"
             exit 0
         fi
-        log "Re-encoding all ${#SRC_FILES[@]} tracks to ${target_sr}Hz ${target_ch}ch 256k MP3 on ${workers} core(s)"
+        log "Re-encoding all ${#SRC_FILES[@]} tracks to ${target_sr}Hz ${target_ch}ch MP3 near each file's bitrate on ${workers} core(s)"
+        stage_concat_ram
         if ! run_ffmpeg -hide_banner -loglevel error -y \
             -f concat -safe 0 -i "$list_file" \
             -vn -map 0:a:0 -c:a copy "$tmp_mp3"; then
@@ -719,6 +1239,9 @@ PY
     FILE="$out_mp3"
     log "Stitched audio mix ready: '$out_mp3'"
 
+    if [[ "$mode" == "avpro" || "$mode" == "full" ]]; then
+        progress_py phase "$stitch_rel" wrap || true
+    fi
     if [[ "$mode" == "avpro" ]]; then
         convert_audio_to_avpro_mp4 "$out_mp3" "$out_mp4"
     elif [[ "$mode" == "full" ]]; then

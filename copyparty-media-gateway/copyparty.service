@@ -7,10 +7,17 @@ Type=simple
 User=k
 Group=k
 WorkingDirectory=/opt/web-apps-private/copyparty
+ExecStartPre=/usr/local/bin/copyparty-rescan-guard.py
 ExecStart=/opt/web-apps-private/copyparty/venv/bin/copyparty -c /opt/web-apps-private/copyparty/copyparty.conf
 Restart=always
 RestartSec=5
 LimitNOFILE=65536
+# Ahead of the other services on this machine. Nice -10 is higher
+# priority. CPU weight 800 is eight times the default of 100.
+Nice=-10
+CPUWeight=800
+IOSchedulingClass=best-effort
+IOSchedulingPriority=0
 
 [Install]
 WantedBy=multi-user.target

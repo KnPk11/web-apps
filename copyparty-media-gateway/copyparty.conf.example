@@ -5,7 +5,12 @@
   name: Media Gateway
   xff-src: 127.0.0.1/32
   rproxy: 1
-  th-size: 0
+  # 320x320 is Copyparty's usual thumbnail size. 0 is not a size, and the
+  # thumbnailer crashes trying to split it on "x".
+  th-size: 320x320
+  # Leave 2 GiB free on this card. The library and the operating system
+  # share it, and a full card stops more than uploads.
+  df: 2
   # Caddy is the only login. A home or VPN address is user owner with no
   # password. Any other address must pass Basic auth and is user pub.
   # Copyparty trusts the username header from that proxy and does not

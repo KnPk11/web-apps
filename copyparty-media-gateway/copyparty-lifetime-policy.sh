@@ -14,7 +14,11 @@
 # Calls:
 #   --apply                         every file (timer)
 #   --file PATH                     one file
+#   --gap                           print the stitch silence, in seconds
 #   <json>                          xau upload, or xm smsg life:N / life:get
+#                                   or gap:N / gap:get or progress:<rel>
+#                                   or lame:fast|normal|best / lame:get
+import hashlib
 import ipaddress
 import json
 import os
@@ -27,7 +31,15 @@ ROOT = "/opt/web-apps-private/copyparty/media-drop"
 DB = os.path.join(ROOT, ".hist/up2k.db")
 CONF = "/opt/web-apps-private/copyparty/copyparty.conf"
 POLICY = "/opt/web-apps-private/copyparty/lifetime-policy"
+# Seconds of silence between tracks in a stitched mix. 0 joins them.
+GAP = "/opt/web-apps-private/copyparty/stitch-gap"
+# Re-encode quality for tracks that are not already the right MP3.
+# fast=7, normal=5, best=2. Missing file means normal.
+LAME_FILE = "/opt/web-apps-private/copyparty/lame-speed"
+LAME_LEVELS = {"fast": 7, "normal": 5, "best": 2}
+PROGRESS_DIR = "/tmp/copyparty-vrc-progress"
 PRIVATE = "owner"
+MAX_GAP = 60
 
 MIN_LIFE = 60
 # Used only when copyparty.conf cannot be read. Keep it equal to the
@@ -89,12 +101,81 @@ def read_policy(vol):
     return clamp(raw, vol)
 
 
-def write_policy(seconds):
-    tmp = POLICY + ".tmp"
+def write_number(path, seconds):
+    tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write("%d\n" % seconds)
     os.chmod(tmp, 0o644)
-    os.replace(tmp, POLICY)
+    os.replace(tmp, path)
+
+
+def write_policy(seconds):
+    write_number(POLICY, seconds)
+
+
+def read_lame():
+    try:
+        raw = open(LAME_FILE, encoding="utf-8").read().strip().lower()
+    except Exception:
+        return "normal"
+    return raw if raw in LAME_LEVELS else "normal"
+
+
+def set_lame(name):
+    name = str(name or "").strip().lower()
+    if name not in LAME_LEVELS:
+        return read_lame()
+    tmp = LAME_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(name + "\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, LAME_FILE)
+    return name
+
+
+def read_gap():
+    try:
+        raw = open(GAP, encoding="utf-8").read().strip()
+    except Exception:
+        return 0
+    if not raw.isdigit():
+        return 0
+    return max(0, min(int(raw), MAX_GAP))
+
+
+def parse_gap(text):
+    """Whole seconds from 0 to MAX_GAP, or None when the text is refused."""
+    text = str(text or "").strip()
+    if not text.isdigit():
+        return None
+    return max(0, min(int(text), MAX_GAP))
+
+
+def progress_path(rel):
+    """Status file for one stitch. The page polls progress:<rel>."""
+    rel = str(rel or "").replace("\\", "/").strip().strip("/")
+    if not rel or rel.startswith("/") or ".." in rel.split("/"):
+        return None
+    digest = hashlib.sha256(rel.encode("utf-8")).hexdigest()
+    return os.path.join(PROGRESS_DIR, digest + ".json")
+
+
+def read_progress(rel):
+    path = progress_path(rel)
+    if not path:
+        return "wait"
+    try:
+        return open(path, encoding="utf-8").read().strip() or "wait"
+    except OSError:
+        return "wait"
+
+
+def set_gap(seconds):
+    """Store the stitch silence. A refused value leaves the file alone."""
+    if seconds is None:
+        return read_gap()
+    write_number(GAP, seconds)
+    return seconds
 
 
 def parse_seconds(text):
@@ -312,6 +393,29 @@ def from_job(job):
     src = job.get("src") or ""
     if src == "xm":
         msg = str(job.get("txt") or "")
+        if msg.startswith("progress:"):
+            # Counts only. The uploader, including a public one, needs this.
+            print(read_progress(msg.split(":", 1)[1]))
+            return
+        if msg.startswith("lame:"):
+            if not allowed(job):
+                return
+            arg = msg.split(":", 1)[1]
+            if arg == "get":
+                print(read_lame())
+                return
+            print(set_lame(arg))
+            return
+        if msg.startswith("gap:"):
+            # Same gate as the lifetime control: owner, from a private address.
+            if not allowed(job):
+                return
+            arg = msg.split(":", 1)[1]
+            if arg == "get":
+                print(read_gap())
+                return
+            print(set_gap(parse_gap(arg)))
+            return
         if not msg.startswith("life:"):
             return
         # Public logins and public addresses get no answer at all.
@@ -341,6 +445,12 @@ def main():
     if args[0] == "--file":
         if len(args) > 1:
             apply_one(args[1], retries=1)
+        return
+    if args[0] == "--gap":
+        print(read_gap())
+        return
+    if args[0] == "--lame":
+        print(LAME_LEVELS[read_lame()])
         return
     try:
         job = json.loads(args[0])
