@@ -7,6 +7,7 @@ allowlisted unit.
 
 import copy
 import datetime
+import ipaddress
 import json
 import os
 import re
@@ -16,21 +17,29 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlparse
 
 import feedparser
 import requests
-from fastapi import Body, FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Body, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="Homelab Command Centre")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+
+# Home, loopback, and Tailscale. The UI is same-origin, so cross-origin
+# browser calls are not given a CORS pass.
+HOME_NETS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "127.0.0.0/8",
+        "100.64.0.0/10",
+        "::1/128",
+        "fc00::/7",
+    )
 )
 
 HEADERS = {"User-Agent": "homelab-dashboard"}
@@ -408,7 +417,8 @@ def check_http(url: str, timeout: float = 1.5) -> tuple[str, int | None, int | N
         elapsed = int((time.perf_counter() - started) * 1000)
     except requests.RequestException:
         return "down", None, None
-    if 200 <= code < 400:
+    # 401 and 403 mean the app answered and asked for a sign-in.
+    if 200 <= code < 400 or code in (401, 403):
         return "up", elapsed, code
     return "down", elapsed, code
 
@@ -752,8 +762,59 @@ def overview():
     return JSONResponse(snapshot(), headers={"Cache-Control": "no-store"})
 
 
+def _client_host(request: Request) -> str:
+    host = "" if request.client is None else (request.client.host or "")
+    if host.startswith("::ffff:"):
+        return host[7:]
+    return host
+
+
+def _home_client(host: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(ip in net for net in HOME_NETS)
+
+
+def _known_names() -> set[str]:
+    import socket
+
+    names = {"localhost", socket.gethostname().lower(), socket.getfqdn().lower()}
+    extra = os.environ.get("DASHBOARD_HOSTS", "")
+    names.update(name.strip().lower() for name in extra.split(",") if name.strip())
+    return names
+
+
+KNOWN_NAMES = _known_names()
+
+
+def _host_allowed(host_header: str) -> bool:
+    """Refuse unknown names so a DNS-rebound domain cannot reach the switch."""
+    host = urlparse(f"//{host_header}").hostname or ""
+    try:
+        ipaddress.ip_address(host)
+        return True  # A bare IP cannot be rebound.
+    except ValueError:
+        pass
+    return host.rstrip(".").lower() in KNOWN_NAMES
+
+
+def _switch_allowed(request: Request) -> bool:
+    if not _home_client(_client_host(request)):
+        return False
+    if not _host_allowed(request.headers.get("host") or ""):
+        return False
+    origin = request.headers.get("origin")
+    if not origin:
+        return True
+    return urlparse(origin).netloc == (request.headers.get("host") or "")
+
+
 @app.post("/api/services/{service_id}/power")
-def power(service_id: str, payload: dict = Body(...)):
+def power(service_id: str, request: Request, payload: dict = Body(...)):
+    if not _switch_allowed(request):
+        return JSONResponse({"error": "This switch is only for a browser on the home network"}, status_code=403)
     spec = apps_by_id().get(service_id)
     if spec is None or not isinstance(payload, dict) or "on" not in payload:
         return JSONResponse({"error": "Unknown service"}, status_code=404)
