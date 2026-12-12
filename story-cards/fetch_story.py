@@ -507,9 +507,9 @@ def consider_story(conn, title, body, author, source_timestamp, community, categ
         return None
     return author[:25], full_content, source_timestamp, category
 
-def fetch_lemmy_story():
-    """Read recent first-person posts from lemmy.world communities."""
-    communities = list(LEMMY_COMMUNITIES)
+def fetch_lemmy_story(target_category="lifestory"):
+    """Read recent posts from lemmy.world communities in this run's category."""
+    communities = [item for item in LEMMY_COMMUNITIES if item[1] == target_category]
     random.shuffle(communities)
     conn = get_db()
     try:
@@ -550,8 +550,14 @@ def fetch_lemmy_story():
         conn.close()
     return None, None, None, None
 
-def fetch_hn_story():
-    """Read recent Ask HN posts. Link-only front-page items have no story body."""
+def fetch_hn_story(target_category="lifestory"):
+    """Read recent Ask HN posts. Link-only front-page items have no story body.
+
+    Ask HN titles are questions, so they are scored and stored as life stories.
+    Other category cycles do not call this.
+    """
+    if target_category != "lifestory":
+        return None, None, None, None
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Checking Hacker News Ask ({HN_API}/askstories.json)...")
     try:
         story_ids = http_json(f"{HN_API}/askstories.json") or []
@@ -579,12 +585,12 @@ def fetch_hn_story():
             if posted:
                 source_timestamp = datetime.fromtimestamp(posted, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
             # Ask HN titles are questions. Score them as life stories so a question mark
-            # does not throw out a first-person post. Comments still use the tech lane.
+            # does not throw out a first-person post, and store them as life stories.
             found = consider_story(conn, title, body, author, source_timestamp, 'hackernews', 'lifestory')
             if found:
-                nickname, full_content, source_timestamp, _category = found
+                nickname, full_content, source_timestamp, got_category = found
                 print(f"Successfully fetched Hacker News story #{story_id} by @{nickname} ({len(full_content)} chars)")
-                return nickname, full_content, source_timestamp, 'tech'
+                return nickname, full_content, source_timestamp, got_category
     finally:
         conn.close()
     return None, None, None, None
@@ -834,24 +840,29 @@ def main():
     if REDDIT_PAUSED:
         print("Reddit fetching is paused.")
 
-    # Half the cycles try Lemmy first, half try Hacker News first.
-    # The second source runs only when the first one has nothing that passes.
+    # Lemmy is limited to this run's category. Ask HN is only a life-story
+    # source, and only when that is the category this run asked for.
     is_ai = 0
     source_ts = None
     nickname, content = None, None
     if not force_ai and not REDDIT_PAUSED:
         nickname, content, source_ts = fetch_reddit_story(target_category=category)
     elif not force_ai:
-        source_order = ['lemmy', 'hackernews']
+        source_order = ['lemmy']
+        if category == 'lifestory':
+            source_order.append('hackernews')
         random.shuffle(source_order)
-        print(f"Source order this run: {source_order[0]}, then {source_order[1]}")
+        print(f"Source order this run: {', then '.join(source_order)}")
         for source_name in source_order:
             if source_name == 'lemmy':
-                nickname, content, source_ts, got_category = fetch_lemmy_story()
+                nickname, content, source_ts, got_category = fetch_lemmy_story(category)
             else:
-                nickname, content, source_ts, got_category = fetch_hn_story()
+                nickname, content, source_ts, got_category = fetch_hn_story(category)
+            if content and got_category not in (None, category):
+                print(f"Ignoring {source_name} story filed as {got_category}; this run wants {category}.")
+                nickname, content, source_ts = None, None, None
+                continue
             if content:
-                category = got_category or category
                 break
             print(f"{source_name} yielded no qualifying story.")
 

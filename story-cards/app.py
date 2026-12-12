@@ -5,6 +5,7 @@ import time
 import subprocess
 import hashlib
 import ipaddress
+import socket
 from http.server import HTTPServer, BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from database import get_db, init_db
@@ -35,16 +36,32 @@ def get_db_stats():
         db_size_mb = round(total_bytes / (1024 * 1024), 1)
     return total_stories, db_size_mb
 
+# Tailscale uses 100.64.0.0/10. Python's is_private does not include it.
+TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
+
 def is_lan_ip(ip_str):
     try:
         ip = ipaddress.ip_address(ip_str)
-        return ip.is_private or ip.is_loopback
+        if ip.version == 6 and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if ip.is_loopback or ip.is_private:
+            return True
+        return ip.version == 4 and ip in TAILSCALE_NET
     except Exception:
         return False
 
 # Caddy on the reverse proxy is the only peer allowed to supply X-Forwarded-For.
 # It replaces that header with the real client, so the last hop is the visitor.
-TRUSTED_PROXIES = {'192.168.50.101', '127.0.0.1', '::1'}
+REVERSE_PROXY_IPS = {'192.168.50.101'}
+TRUSTED_PROXIES = REVERSE_PROXY_IPS | {'127.0.0.1', '::1'}
+
+def _known_names():
+    names = {'localhost', socket.gethostname().lower(), socket.getfqdn().lower()}
+    extra = os.environ.get('STORYCARDS_HOSTS', '')
+    names.update(name.strip().lower() for name in extra.split(',') if name.strip())
+    return names
+
+KNOWN_NAMES = _known_names()
 
 def _normalise_ip(ip_str):
     if ip_str.startswith('::ffff:'):
@@ -62,6 +79,36 @@ def get_client_ip(handler):
 
 def client_is_local(handler):
     return is_lan_ip(get_client_ip(handler))
+
+def _host_allowed(handler):
+    """Refuse unknown direct Host names so DNS rebinding cannot reach port 33363.
+
+    Requests arriving from the dedicated Caddy reverse proxy already had their
+    public Host matched against the Caddyfile site block.
+    """
+    host_header = (handler.headers.get('Host') or '').strip()
+    if not host_header:
+        return False
+    peer = _normalise_ip(handler.client_address[0])
+    if peer in REVERSE_PROXY_IPS and handler.headers.get('X-Forwarded-For'):
+        return True
+    host = urlparse(f'//{host_header}').hostname or ''
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return host.rstrip('.').lower() in KNOWN_NAMES
+
+def _same_origin_post(handler):
+    """Require same-origin headers so another website cannot fire drive-by POSTs."""
+    if not _host_allowed(handler):
+        return False
+    origin = handler.headers.get('Origin')
+    if not origin:
+        return True
+    host_header = (handler.headers.get('Host') or '').strip().lower()
+    return bool(host_header) and urlparse(origin).netloc.lower() == host_header
 
 # Rate limiting state
 ratelimits = {}
@@ -279,7 +326,7 @@ class StoryHandler(BaseHTTPRequestHandler):
             keys = []
             if nickname and nickname.strip():
                 keys.append(f"user_{nickname.strip().lower()}")
-            if is_lan_ip(client_ip) or is_lan_ip(self.client_address[0]):
+            if is_lan_ip(client_ip):
                 keys.append(f"lan_{client_ip}")
                 keys.append("lan_shared")
             
@@ -315,10 +362,34 @@ class StoryHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlparse(self.path)
-        content_length = int(self.headers['Content-Length'])
-        post_data = self.rfile.read(content_length).decode('utf-8')
+        ctype = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+        if ctype != 'application/json':
+            self.send_response(415)
+            self.send_header('Content-type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'error': 'expected application/json'}).encode())
+            return
+        if not _same_origin_post(self):
+            self.send_response(403)
+            self.send_header('Content-type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'error': 'cross-origin request refused'}).encode())
+            return
+        try:
+            content_length = int(self.headers.get('Content-Length') or 0)
+            if content_length <= 0 or content_length > 100_000:
+                raise ValueError('invalid length')
+            post_data = self.rfile.read(content_length).decode('utf-8')
+            data = json.loads(post_data)
+            if not isinstance(data, dict):
+                raise ValueError('expected object')
+        except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            self.send_response(400)
+            self.send_header('Content-type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'error': 'invalid json body'}).encode())
+            return
         client_ip = get_client_ip(self)
-        data = json.loads(post_data)
         
         if url.path == '/api/submit':
             if not check_ratelimit(client_ip, 'story'):
@@ -390,7 +461,7 @@ class StoryHandler(BaseHTTPRequestHandler):
             keys = []
             if nickname and nickname.strip():
                 keys.append(f"user_{nickname.strip().lower()}")
-            if is_lan_ip(client_ip) or is_lan_ip(self.client_address[0]):
+            if is_lan_ip(client_ip):
                 keys.append(f"lan_{client_ip}")
                 keys.append("lan_shared")
             
