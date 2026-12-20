@@ -18,6 +18,10 @@
 #   <json>                          xau upload, or xm smsg life:N / life:get
 #                                   or gap:N / gap:get or progress:<rel>
 #                                   or lame:fast|normal|best / lame:get
+#                                   or split:off|1|2|3 / split:get
+#                                   or order:name|rating / order:get
+#                                   or floor:off|1|2|3|4 / floor:get
+#                                   or unrated:keep|skip / unrated:get
 import hashlib
 import ipaddress
 import json
@@ -37,6 +41,19 @@ GAP = "/opt/web-apps-private/copyparty/stitch-gap"
 # fast=7, normal=5, best=2. Missing file means normal.
 LAME_FILE = "/opt/web-apps-private/copyparty/lame-speed"
 LAME_LEVELS = {"fast": 7, "normal": 5, "best": 2}
+# off, or 1, 2, or 3 hour chunks. Missing file means off.
+SPLIT_FILE = "/opt/web-apps-private/copyparty/stitch-split"
+SPLIT_OK = {"off": 0, "1": 1, "2": 2, "3": 3}
+# Filename order, or highest star rating first. Missing file means filename.
+ORDER_FILE = "/opt/web-apps-private/copyparty/stitch-order"
+ORDER_OK = ("name", "rating")
+# Drop tracks at or below this many stars. off keeps every rated track.
+# 4 leaves only 5-star tracks, plus unrated tracks unless those are skipped.
+FLOOR_FILE = "/opt/web-apps-private/copyparty/stitch-floor"
+FLOOR_OK = ("off", "1", "2", "3", "4")
+# keep leaves unrated tracks in the mix. skip leaves them out.
+UNRATED_FILE = "/opt/web-apps-private/copyparty/stitch-unrated"
+UNRATED_OK = ("keep", "skip")
 PROGRESS_DIR = "/tmp/copyparty-vrc-progress"
 PRIVATE = "owner"
 MAX_GAP = 60
@@ -130,6 +147,78 @@ def set_lame(name):
         handle.write(name + "\n")
     os.chmod(tmp, 0o644)
     os.replace(tmp, LAME_FILE)
+    return name
+
+
+def read_split():
+    try:
+        raw = open(SPLIT_FILE, encoding="utf-8").read().strip().lower()
+    except Exception:
+        return "off"
+    return raw if raw in SPLIT_OK else "off"
+
+
+def set_split(name):
+    name = str(name or "").strip().lower()
+    if name not in SPLIT_OK:
+        return read_split()
+    tmp = SPLIT_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(name + "\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, SPLIT_FILE)
+    return name
+
+
+def read_choice_file(path, allowed, default):
+    try:
+        raw = open(path, encoding="utf-8").read().strip().lower()
+    except Exception:
+        return default
+    return raw if raw in allowed else default
+
+
+def write_choice_file(path, name):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(name + "\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def read_order():
+    return read_choice_file(ORDER_FILE, ORDER_OK, "name")
+
+
+def set_order(name):
+    name = str(name or "").strip().lower()
+    if name not in ORDER_OK:
+        return read_order()
+    write_choice_file(ORDER_FILE, name)
+    return name
+
+
+def read_floor():
+    return read_choice_file(FLOOR_FILE, FLOOR_OK, "off")
+
+
+def set_floor(name):
+    name = str(name or "").strip().lower()
+    if name not in FLOOR_OK:
+        return read_floor()
+    write_choice_file(FLOOR_FILE, name)
+    return name
+
+
+def read_unrated():
+    return read_choice_file(UNRATED_FILE, UNRATED_OK, "keep")
+
+
+def set_unrated(name):
+    name = str(name or "").strip().lower()
+    if name not in UNRATED_OK:
+        return read_unrated()
+    write_choice_file(UNRATED_FILE, name)
     return name
 
 
@@ -397,22 +486,58 @@ def from_job(job):
             # Counts only. The uploader, including a public one, needs this.
             print(read_progress(msg.split(":", 1)[1]))
             return
-        if msg.startswith("lame:"):
+        if msg.startswith("split:"):
+            arg = msg.split(":", 1)[1].strip().lower()
+            if arg == "get":
+                print(read_split())
+                return
             if not allowed(job):
                 return
+            print(set_split(arg))
+            return
+        if msg.startswith("lame:"):
             arg = msg.split(":", 1)[1]
             if arg == "get":
                 print(read_lame())
                 return
-            print(set_lame(arg))
-            return
-        if msg.startswith("gap:"):
-            # Same gate as the lifetime control: owner, from a private address.
             if not allowed(job):
                 return
+            print(set_lame(arg))
+            return
+        if msg.startswith("order:"):
+            arg = msg.split(":", 1)[1].strip().lower()
+            if arg == "get":
+                print(read_order())
+                return
+            if not allowed(job):
+                return
+            print(set_order(arg))
+            return
+        if msg.startswith("floor:"):
+            arg = msg.split(":", 1)[1].strip().lower()
+            if arg == "get":
+                print(read_floor())
+                return
+            if not allowed(job):
+                return
+            print(set_floor(arg))
+            return
+        if msg.startswith("unrated:"):
+            arg = msg.split(":", 1)[1].strip().lower()
+            if arg == "get":
+                print(read_unrated())
+                return
+            if not allowed(job):
+                return
+            print(set_unrated(arg))
+            return
+        if msg.startswith("gap:"):
             arg = msg.split(":", 1)[1]
             if arg == "get":
                 print(read_gap())
+                return
+            # Same gate as the lifetime control: owner, from a private address.
+            if not allowed(job):
                 return
             print(set_gap(parse_gap(arg)))
             return
@@ -451,6 +576,18 @@ def main():
         return
     if args[0] == "--lame":
         print(LAME_LEVELS[read_lame()])
+        return
+    if args[0] == "--split":
+        print(SPLIT_OK[read_split()])
+        return
+    if args[0] == "--order":
+        print(read_order())
+        return
+    if args[0] == "--floor":
+        print(read_floor())
+        return
+    if args[0] == "--unrated":
+        print(read_unrated())
         return
     try:
         job = json.loads(args[0])

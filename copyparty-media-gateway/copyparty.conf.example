@@ -3,7 +3,7 @@
   p: 3923
   site: https://media.{$DOMAIN_NAME}/
   name: Media Gateway
-  xff-src: 127.0.0.1/32
+  xff-src: 127.0.0.1/32  # Replace with your reverse proxy IP
   rproxy: 1
   # 320x320 is Copyparty's usual thumbnail size. 0 is not a size, and the
   # thumbnailer crashes trying to split it on "x".

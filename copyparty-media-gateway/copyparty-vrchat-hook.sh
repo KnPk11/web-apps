@@ -18,7 +18,7 @@ fi
 
 # These are answered by the lifetime hook. Do not treat them as a file.
 case "$ARG" in
-    progress:*|life:*|gap:*|lame:*) exit 0 ;;
+    progress:*|life:*|gap:*|lame:*|split:*|order:*|floor:*|unrated:*) exit 0 ;;
 esac
 
 LOG_FILE="/var/log/copyparty-vrchat.log"
@@ -120,7 +120,9 @@ run_ffmpeg() {
     local err_file rc detail
     err_file=$(mktemp)
     set +e
-    nice -n 15 timeout --foreground 10800 ffmpeg "$@" 2>"$err_file"
+    # -nostdin and a closed stdin: ffmpeg reads stdin for a quit key, and a
+    # stitch is in the middle of reading its chunk list on that same stream.
+    nice -n 15 timeout --foreground 10800 ffmpeg -nostdin "$@" </dev/null 2>"$err_file"
     rc=$?
     set -e
     if [[ $rc -ne 0 ]]; then
@@ -507,11 +509,58 @@ print(max(0, math.ceil(audio / clip) - 1))' "$audio_dur" "$clip_dur" 2>/dev/null
     fi
 }
 
+inherit_source_clock() {
+    FILE="${SRC_FILES[0]}"
+    SOURCE_AT=$(python3 - "$UP2K_DB" "$MEDIA_ROOT" "${SRC_FILES[@]}" << 'PY' || true
+import os, sqlite3, sys, time
+db_path, root = sys.argv[1], sys.argv[2]
+sources = sys.argv[3:]
+if not os.path.isfile(db_path):
+    print("")
+    raise SystemExit
+con = sqlite3.connect(db_path, timeout=30)
+try:
+    chosen_at = None
+    best_src = sources[-1]
+    for _ in range(10):
+        vals = []
+        for s in sources:
+            rel = os.path.relpath(os.path.dirname(s), root)
+            if rel == ".":
+                rel = ""
+            fn = os.path.basename(s)
+            row = con.execute(
+                "SELECT MAX(at) FROM up WHERE rd=? AND fn=? AND at>0",
+                (rel, fn),
+            ).fetchone()
+            if row and row[0]:
+                vals.append((int(row[0]), s))
+        if vals:
+            chosen_at, best_src = max(vals, key=lambda x: x[0])
+            break
+        time.sleep(0.4)
+    print(f"{chosen_at or 0}|{best_src}")
+finally:
+    con.close()
+PY
+)
+    local parsed_at parsed_src
+    IFS='|' read -r parsed_at parsed_src <<< "$SOURCE_AT"
+    if [[ "${parsed_at:-0}" =~ ^[0-9]+$ ]] && [[ "${parsed_at:-0}" -gt 0 ]]; then
+        SOURCE_AT="$parsed_at"
+    else
+        SOURCE_AT=""
+    fi
+    if [[ -n "${parsed_src:-}" ]]; then
+        FILE="$parsed_src"
+    fi
+}
+
 handle_stitch() {
     local b64="$1"
     local parsed
     parsed=$(python3 - "$b64" "$MEDIA_ROOT" "$AUDIO_EXTS" << 'PY'
-import base64, datetime, json, os, re, secrets, sys
+import base64, datetime, hashlib, json, os, re, secrets, sys
 
 b64, root, exts_raw = sys.argv[1:]
 allowed_exts = set(exts_raw.split())
@@ -568,8 +617,90 @@ if len(resolved) < 2:
     print("ERR\tFewer than 2 valid audio files resolved")
     raise SystemExit
 
-if sort_mode != "preserve":
-    resolved.sort(key=natural_key)
+def read_choice(path, allowed, default):
+    try:
+        raw = open(path, encoding="utf-8").read().strip().lower()
+    except OSError:
+        return default
+    return raw if raw in allowed else default
+
+order_mode = str(data.get("order") or "").strip().lower()
+if order_mode not in ("name", "rating"):
+    order_mode = read_choice("/opt/web-apps-private/copyparty/stitch-order", ("name", "rating"), "name")
+if sort_mode == "rating":
+    order_mode = "rating"
+
+floor_mode = str(data.get("floor") if "floor" in data else "").strip().lower()
+if floor_mode not in ("off", "1", "2", "3", "4"):
+    floor_mode = read_choice("/opt/web-apps-private/copyparty/stitch-floor", ("off", "1", "2", "3", "4"), "off")
+floor_n = 0 if floor_mode == "off" else int(floor_mode)
+
+unrated_mode = str(data.get("unrated") if "unrated" in data else "").strip().lower()
+if unrated_mode not in ("keep", "skip"):
+    unrated_mode = read_choice("/opt/web-apps-private/copyparty/stitch-unrated", ("keep", "skip"), "keep")
+
+def popm_stars(path):
+    """Highest ID3 star rating, or 0 when the file has none.
+
+    Windows and Mp3tag store 1, 64, 128, 196, and 255 for one to five stars.
+    """
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(10)
+            if len(head) < 10 or head[:3] != b"ID3" or head[3] not in (3, 4):
+                return 0
+            tag_size = ((head[6] & 0x7F) << 21) | ((head[7] & 0x7F) << 14) | ((head[8] & 0x7F) << 7) | (head[9] & 0x7F)
+            blob = handle.read(min(tag_size, 1500000))
+    except OSError:
+        return 0
+    ver = head[3]
+    best = 0
+    at = 0
+    while at + 10 <= len(blob):
+        fid = blob[at:at + 4]
+        if fid == b"\x00\x00\x00\x00" or not fid.isalnum():
+            break
+        if ver == 4:
+            size = ((blob[at + 4] & 0x7F) << 21) | ((blob[at + 5] & 0x7F) << 14) | ((blob[at + 6] & 0x7F) << 7) | (blob[at + 7] & 0x7F)
+        else:
+            size = int.from_bytes(blob[at + 4:at + 8], "big")
+        body = blob[at + 10:at + 10 + size]
+        at += 10 + size
+        if fid != b"POPM" or not body:
+            continue
+        end = body.find(b"\x00")
+        if end < 0 or end + 1 >= len(body):
+            continue
+        rating = body[end + 1]
+        if rating > best:
+            best = rating
+    if best <= 0:
+        return 0
+    if best < 32:
+        return 1
+    if best < 96:
+        return 2
+    if best < 160:
+        return 3
+    if best < 224:
+        return 4
+    return 5
+
+kept = []
+skipped_low = 0
+skipped_unrated = 0
+stars_of = {}
+for path in resolved:
+    stars = popm_stars(path) if floor_n or unrated_mode == "skip" or order_mode == "rating" else 0
+    stars_of[path] = stars
+    if stars == 0 and unrated_mode == "skip":
+        skipped_unrated += 1
+        continue
+    if stars and floor_n and stars <= floor_n:
+        skipped_low += 1
+        continue
+    kept.append(path)
+resolved = kept
 
 def mix_token():
     # Letters and digits, skipping 0, 1, and l so the suffix is easy to read.
@@ -608,7 +739,72 @@ while collides(final_stem):
 out_mp3 = os.path.join(target_dir, final_stem + ".mp3")
 out_mp4 = os.path.join(target_dir, final_stem + ".mp4")
 
+def left_out_note():
+    parts = []
+    if skipped_low:
+        label = "star" if floor_n == 1 else "stars"
+        parts.append(f"{skipped_low} rated {floor_n} {label} or below")
+    if skipped_unrated:
+        parts.append(f"{skipped_unrated} unrated")
+    if not parts:
+        return ""
+    return "Left out " + " and ".join(parts)
+
+if len(resolved) < 2:
+    note = left_out_note()
+    msg = "Need at least 2 tracks after the rating filter"
+    if note:
+        msg = f"{msg}. {note}"
+    rel = os.path.relpath(out_mp3, root_real).replace("\\", "/").strip("/")
+    if rel and ".." not in rel.split("/"):
+        directory = "/tmp/copyparty-vrc-progress"
+        os.makedirs(directory, 0o755, exist_ok=True)
+        path = os.path.join(directory, hashlib.sha256(rel.encode("utf-8")).hexdigest() + ".json")
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump({"phase": "error", "message": msg}, handle, separators=(",", ":"))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    print(f"ERR\t{msg}")
+    raise SystemExit
+
+if sort_mode != "preserve":
+    if order_mode == "rating":
+        # 5 stars first. Unrated (0) sorts after every rated track.
+        resolved.sort(key=lambda path: (-stars_of.get(path, 0), natural_key(path)))
+    else:
+        resolved.sort(key=natural_key)
+
 print(f"OK\t{mode}\t{out_mp3}\t{out_mp4}")
+note = left_out_note()
+if note:
+    print(f"NOTE\t{note}")
+
+def pref_gap(value):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 0 or number > 60:
+        return None
+    return number
+
+def pref_lame(value):
+    return {"fast": "7", "normal": "5", "best": "2"}.get(str(value or "").strip().lower())
+
+def pref_split(value):
+    return {"off": "0", "1": "1", "2": "2", "3": "3"}.get(str(value or "").strip().lower())
+
+if "gap" in data:
+    gap_choice = pref_gap(data.get("gap"))
+    if gap_choice is not None:
+        print(f"PREF\tgap\t{gap_choice}")
+lame_choice = pref_lame(data.get("lame"))
+if lame_choice:
+    print(f"PREF\tlame\t{lame_choice}")
+split_choice = pref_split(data.get("split"))
+if split_choice:
+    print(f"PREF\tsplit\t{split_choice}")
 for p in resolved:
     print(f"SRC\t{p}")
 PY
@@ -623,9 +819,18 @@ PY
     IFS=$'\t' read -r _ mode out_mp3 out_mp4 <<< "$status_line"
 
     local -a SRC_FILES=()
-    while IFS=$'\t' read -r kind path; do
-        if [[ "$kind" == "SRC" && -n "$path" ]]; then
-            SRC_FILES+=("$path")
+    local sess_gap="" sess_lame="" sess_split=""
+    while IFS=$'\t' read -r kind a b; do
+        if [[ "$kind" == "SRC" && -n "$a" ]]; then
+            SRC_FILES+=("$a")
+        elif [[ "$kind" == "PREF" ]]; then
+            case "$a" in
+                gap) sess_gap="$b" ;;
+                lame) sess_lame="$b" ;;
+                split) sess_split="$b" ;;
+            esac
+        elif [[ "$kind" == "NOTE" && -n "$a" ]]; then
+            log "$a"
         fi
     done <<< "$parsed"
 
@@ -648,52 +853,8 @@ PY
         fi
     done
 
-    # Inherit the upload clock and uploader from the most recent track in the batch
-    FILE="${SRC_FILES[0]}"
-    SOURCE_AT=$(python3 - "$UP2K_DB" "$MEDIA_ROOT" "${SRC_FILES[@]}" << 'PY' || true
-import os, sqlite3, sys, time
-db_path, root = sys.argv[1], sys.argv[2]
-sources = sys.argv[3:]
-if not os.path.isfile(db_path):
-    print("")
-    raise SystemExit
-con = sqlite3.connect(db_path, timeout=30)
-try:
-    chosen_at = None
-    best_src = sources[-1]
-    for _ in range(10):
-        vals = []
-        for s in sources:
-            rel = os.path.relpath(os.path.dirname(s), root)
-            if rel == ".":
-                rel = ""
-            fn = os.path.basename(s)
-            row = con.execute(
-                "SELECT MAX(at) FROM up WHERE rd=? AND fn=? AND at>0",
-                (rel, fn),
-            ).fetchone()
-            if row and row[0]:
-                vals.append((int(row[0]), s))
-        if vals:
-            chosen_at, best_src = max(vals, key=lambda x: x[0])
-            break
-        time.sleep(0.4)
-    print(f"{chosen_at or 0}|{best_src}")
-finally:
-    con.close()
-PY
-)
-    local parsed_at parsed_src
-    IFS='|' read -r parsed_at parsed_src <<< "$SOURCE_AT"
-    if [[ "${parsed_at:-0}" =~ ^[0-9]+$ ]] && [[ "${parsed_at:-0}" -gt 0 ]]; then
-        SOURCE_AT="$parsed_at"
-    else
-        SOURCE_AT=""
-    fi
-    if [[ -n "${parsed_src:-}" ]]; then
-        FILE="$parsed_src"
-    fi
-
+    stitch_one_group() {
+    inherit_source_clock
     mkdir -p /tmp/copyparty-vrc-locks
     chmod 777 /tmp/copyparty-vrc-locks 2>/dev/null || true
     local lock_id lock_file
@@ -703,7 +864,7 @@ PY
     chmod 666 "$lock_file" 2>/dev/null || true
     if ! flock -n 9; then
         log "Stitch already running for '$out_mp3'"
-        exit 0
+        return 1
     fi
 
     local out_dir out_base tmp_mp3 list_file
@@ -719,18 +880,35 @@ PY
     local prep_err kind encoded copied cached target_sr target_ch workers stitch_gap
     prep_err=$(mktemp)
     CLEANUP_FILES+=("$prep_err")
-    stitch_gap=$(/usr/local/bin/copyparty-lifetime-policy.sh --gap 2>/dev/null || true)
+    if [[ "$sess_gap" =~ ^[0-9]+$ ]]; then
+        stitch_gap="$sess_gap"
+    else
+        stitch_gap=$(/usr/local/bin/copyparty-lifetime-policy.sh --gap 2>/dev/null || true)
+    fi
     if ! [[ "$stitch_gap" =~ ^[0-9]+$ ]]; then
         stitch_gap=0
     fi
     # 7 is fast, 5 is the normal encoder, 2 is slower and a bit cleaner.
-    lame_level=$(/usr/local/bin/copyparty-lifetime-policy.sh --lame 2>/dev/null || true)
+    # A stitch request can carry this browser's own choice.
+    if [[ "$sess_lame" =~ ^[257]$ ]]; then
+        lame_level="$sess_lame"
+    else
+        lame_level=$(/usr/local/bin/copyparty-lifetime-policy.sh --lame 2>/dev/null || true)
+    fi
     if ! [[ "$lame_level" =~ ^[257]$ ]]; then
         lame_level=5
     fi
-    # Same relative path the page polls with progress:<path>.
-    stitch_rel=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$out_mp3" "$MEDIA_ROOT")
+    # The page polls the original mix path. Chunk files use other names.
+    if [[ -z "${progress_rel:-}" ]]; then
+        stitch_rel=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$out_mp3" "$MEDIA_ROOT")
+        progress_rel="$stitch_rel"
+    else
+        stitch_rel="$progress_rel"
+    fi
     progress_py() {
+        PROGRESS_CHUNK="${CHUNK_I:-}" \
+        PROGRESS_CHUNKS="${CHUNK_N:-}" \
+        PROGRESS_READY="${CHUNK_READY:-}" \
         python3 - "$@" << 'PY'
 import hashlib, json, os, sys
 cmd, rel = sys.argv[1], sys.argv[2]
@@ -752,6 +930,14 @@ try:
 except (OSError, ValueError):
     data = {}
 data["phase"] = phase
+chunk = os.environ.get("PROGRESS_CHUNK") or ""
+chunks = os.environ.get("PROGRESS_CHUNKS") or ""
+ready = os.environ.get("PROGRESS_READY") or ""
+if chunk.isdigit() and chunks.isdigit():
+    data["chunk"] = int(chunk)
+    data["chunks"] = int(chunks)
+if ready:
+    data["ready"] = ready
 tmp = path + ".tmp"
 with open(tmp, "w", encoding="utf-8") as handle:
     json.dump(data, handle, separators=(",", ":"))
@@ -759,7 +945,9 @@ os.chmod(tmp, 0o644)
 os.replace(tmp, path)
 PY
     }
-    progress_py clear "$stitch_rel" || true
+    if [[ "${CHUNK_I:-1}" == "1" ]]; then
+        progress_py clear "$stitch_rel" || true
+    fi
     prepare_concat() {
         local force="${1:-0}"
         local prep tag path
@@ -1184,7 +1372,7 @@ PY
         detail=$(tr '\n' ' ' < "$prep_err" | tail -c 800)
         log "ERROR: failed to prepare tracks for '$out_mp3' ${detail}"
         rm -f "$tmp_mp3"
-        exit 0
+        return 1
     fi
 
     local gap_note="" cache_note=""
@@ -1209,7 +1397,7 @@ PY
         if [[ "$kind" == "reencode" ]]; then
             log "ERROR: failed to stitch tracks into '$out_mp3'"
             rm -f "$tmp_mp3"
-            exit 0
+            return 1
         fi
         log "Stream copy concat failed; re-encoding every track in parallel"
         rm -f "$tmp_mp3"
@@ -1219,7 +1407,7 @@ PY
             detail=$(tr '\n' ' ' < "$prep_err" | tail -c 800)
             log "ERROR: failed to re-encode tracks for '$out_mp3' ${detail}"
             rm -f "$tmp_mp3"
-            exit 0
+            return 1
         fi
         log "Re-encoding all ${#SRC_FILES[@]} tracks to ${target_sr}Hz ${target_ch}ch MP3 near each file's bitrate on ${workers} core(s)"
         stage_concat_ram
@@ -1228,7 +1416,7 @@ PY
             -vn -map 0:a:0 -c:a copy "$tmp_mp3"; then
             log "ERROR: failed to stitch tracks into '$out_mp3'"
             rm -f "$tmp_mp3"
-            exit 0
+            return 1
         fi
     fi
 
@@ -1258,6 +1446,234 @@ PY
         convert_audio_to_full_mp4 "$out_mp3" "$out_mp4" 0 "${art_src:-$out_mp3}"
     fi
 
+    if [[ -n "${CHUNK_N:-}" && "${CHUNK_N}" != "1" ]]; then
+        if [[ "$mode" == "avpro" || "$mode" == "full" ]]; then
+            CHUNK_READY=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$out_mp4" "$MEDIA_ROOT")
+        else
+            CHUNK_READY=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$out_mp3" "$MEDIA_ROOT")
+        fi
+        if [[ "${CHUNK_I}" == "${CHUNK_N}" ]]; then
+            progress_py phase "$stitch_rel" done || true
+        else
+            progress_py phase "$stitch_rel" join || true
+        fi
+    fi
+    exec 9>&-
+    return 0
+    }
+
+    # Whole tracks only. A track that would cross the limit starts the next chunk.
+    if [[ "$sess_split" =~ ^[0-3]$ ]]; then
+        split_hours="$sess_split"
+    else
+        split_hours=$(/usr/local/bin/copyparty-lifetime-policy.sh --split 2>/dev/null || echo 0)
+    fi
+    if ! [[ "$split_hours" =~ ^[0-3]$ ]]; then
+        split_hours=0
+    fi
+    local chunk_plan chunk_count=1
+    chunk_plan=$(mktemp)
+    CLEANUP_FILES+=("$chunk_plan")
+    if [[ "$split_hours" != "0" ]]; then
+        chunk_count=$(python3 - "$split_hours" "$chunk_plan" "${SRC_FILES[@]}" << 'PY' || true
+import os, subprocess, sys
+hours = int(sys.argv[1])
+out_path = sys.argv[2]
+sources = sys.argv[3:]
+limit = hours * 3600
+
+def _frame_at(blob, at):
+    if at < 0 or at + 4 > len(blob):
+        return None
+    b0, b1, b2, b3 = blob[at], blob[at + 1], blob[at + 2], blob[at + 3]
+    if b0 != 0xFF or (b1 & 0xE0) != 0xE0:
+        return None
+    version = (b1 >> 3) & 3
+    layer = (b1 >> 1) & 3
+    if version == 1 or layer != 1:
+        return None
+    br_idx = (b2 >> 4) & 0xF
+    sr_idx = (b2 >> 2) & 3
+    if br_idx in (0, 15) or sr_idx == 3:
+        return None
+    pad = (b2 >> 1) & 1
+    mono = ((b3 >> 6) & 3) == 3
+    if version == 3:
+        bitrate = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)[br_idx] * 1000
+        rate = (44100, 48000, 32000)[sr_idx]
+        samples = 1152
+        side = 17 if mono else 32
+        frame_len = (144 * bitrate) // rate + pad
+    else:
+        bitrate = (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)[br_idx] * 1000
+        rate = ((22050, 24000, 16000) if version == 2 else (11025, 12000, 8000))[sr_idx]
+        samples = 576
+        side = 9 if mono else 17
+        frame_len = (72 * bitrate) // rate + pad
+    if bitrate <= 0 or frame_len < 24:
+        return None
+    return bitrate, rate, samples, side, frame_len
+
+def _vbr_seconds(blob, at, info):
+    # The first frame is often a short 64 kbps Xing frame. Its bitrate is
+    # not the song. The frame count in that tag is the real length.
+    _bitrate, rate, samples, side, frame_len = info
+    end = at + frame_len
+    if end > len(blob) or rate <= 0:
+        return None
+    frame = blob[at:end]
+    tag_at = 4 + side
+    if tag_at + 12 <= len(frame) and frame[tag_at:tag_at + 4] in (b"Xing", b"Info"):
+        flags = int.from_bytes(frame[tag_at + 4:tag_at + 8], "big")
+        if flags & 1:
+            frames = int.from_bytes(frame[tag_at + 8:tag_at + 12], "big")
+            if frames > 0:
+                return frames * samples / rate
+    if len(frame) >= 54 and frame[36:40] == b"VBRI":
+        frames = int.from_bytes(frame[50:54], "big")
+        if frames > 0:
+            return frames * samples / rate
+    return None
+
+def mp3_seconds(path):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            prefix = handle.read(10)
+            start = 0
+            if len(prefix) >= 10 and prefix[:3] == b"ID3" and prefix[3] in (2, 3, 4):
+                tag = ((prefix[6] & 0x7F) << 21) | ((prefix[7] & 0x7F) << 14) | ((prefix[8] & 0x7F) << 7) | (prefix[9] & 0x7F)
+                footer = 10 if prefix[5] & 0x10 else 0
+                start = 10 + tag + footer
+                handle.seek(start)
+            blob = handle.read(262144)
+    except OSError:
+        return 0
+    audio = max(0, size - start)
+    rates = []
+    at = 0
+    limit_at = max(0, len(blob) - 4)
+    while at < limit_at and len(rates) < 48:
+        info = _frame_at(blob, at)
+        if not info:
+            at += 1
+            continue
+        frame_len = info[4]
+        nxt = _frame_at(blob, at + frame_len)
+        vbr = _vbr_seconds(blob, at, info) if not rates else None
+        if not nxt and vbr is None:
+            at += 1
+            continue
+        if vbr:
+            return max(1.0, vbr)
+        rates.append(info[0])
+        at += frame_len
+    if not rates:
+        return 0
+    # A leading stub frame is much smaller than the audio that follows.
+    if len(rates) >= 4:
+        median = sorted(rates[1:])[len(rates[1:]) // 2]
+        if rates[0] * 2 < median:
+            rates = rates[1:]
+    average = sum(rates) / len(rates)
+    if average <= 0:
+        return 0
+    return max(1.0, audio * 8.0 / average)
+
+def seconds(path):
+    guess = mp3_seconds(path)
+    if guess:
+        return guess
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
+        capture_output=True, text=True,
+    )
+    try:
+        return max(1.0, float((proc.stdout or "").strip()))
+    except ValueError:
+        return 180.0
+
+groups = []
+current = []
+acc = 0.0
+for src in sources:
+    dur = seconds(src)
+    if current and acc + dur > limit:
+        groups.append(current)
+        current = [src]
+        acc = dur
+    else:
+        current.append(src)
+        acc += dur
+if current:
+    groups.append(current)
+with open(out_path, "w", encoding="utf-8") as handle:
+    for group in groups:
+        handle.write("CHUNK\n")
+        for src in group:
+            handle.write(src + "\n")
+print(len(groups))
+PY
+        )
+    fi
+    if ! [[ "${chunk_count:-1}" =~ ^[0-9]+$ ]] || [[ "${chunk_count:-1}" -lt 1 ]]; then
+        chunk_count=1
+    fi
+
+    progress_rel=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$out_mp3" "$MEDIA_ROOT")
+    local base_dir base_stem
+    base_dir="$(dirname "$out_mp3")"
+    base_stem="$(basename "${out_mp3%.*}")"
+
+    run_chunk() {
+        local n="$1"
+        local stem="${base_stem}-${n}"
+        local extra=2
+        while [[ -e "${base_dir}/${stem}.mp3" || -e "${base_dir}/${stem}.mp4" ]]; do
+            stem="${base_stem}-${n}-${extra}"
+            extra=$((extra + 1))
+        done
+        SRC_FILES=("${group[@]}")
+        out_mp3="${base_dir}/${stem}.mp3"
+        out_mp4="${base_dir}/${stem}.mp4"
+        CHUNK_I="$n"
+        CHUNK_N="$chunk_count"
+        CHUNK_READY=""
+        log "Stitch chunk ${n} of ${chunk_count} (${#SRC_FILES[@]} tracks) -> '$out_mp3'"
+        stitch_one_group
+    }
+
+    if [[ "$chunk_count" -le 1 ]]; then
+        CHUNK_I=""
+        CHUNK_N=""
+        CHUNK_READY=""
+        stitch_one_group || exit 0
+        exit 0
+    fi
+
+    # Read every path before the first chunk runs. ffmpeg and the other
+    # tools share this shell's stdin, and a short read was cutting the
+    # next path from /opt/... down to t/... .
+    local -a plan_lines=()
+    mapfile -t plan_lines < "$chunk_plan"
+    local -a group=()
+    local n=0
+    local line
+    for line in "${plan_lines[@]}"; do
+        if [[ "$line" == "CHUNK" ]]; then
+            if [[ ${#group[@]} -gt 0 ]]; then
+                n=$((n + 1))
+                run_chunk "$n" || exit 0
+                group=()
+            fi
+            continue
+        fi
+        [[ -n "$line" ]] && group+=("$line")
+    done
+    if [[ ${#group[@]} -gt 0 ]]; then
+        n=$((n + 1))
+        run_chunk "$n" || exit 0
+    fi
     exit 0
 }
 

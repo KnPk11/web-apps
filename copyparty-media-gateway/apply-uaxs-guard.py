@@ -8,7 +8,7 @@ listed. A before-delete hook asks for those permissions before the script
 runs. A KeyError there is HTTP 500, and the file stays.
 
 Run again after upgrading copyparty. Pass the installed authsrv.py path
-if it differs from the default venv path.
+if it is not the default venv path below.
 """
 import pathlib
 import sys
