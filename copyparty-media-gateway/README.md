@@ -2,6 +2,8 @@
 
 A self-hosted, disposable file-sharing gateway and on-demand FFmpeg media processor built on top of [Copyparty](https://github.com/9001/copyparty). Designed for rapid temporary media sharing and direct HTTP streaming to picky media players—such as **VRChat / Unity / AVPro world players**, smart TVs, mobile browsers, and external network players—without authentication barriers on playback links.
 
+![Copyparty Media Gateway custom web UI preview](preview.jpg)
+
 ```text
                                   ┌────────────────────────────────────────────────────────┐
                                   │                      Media Host                        │
