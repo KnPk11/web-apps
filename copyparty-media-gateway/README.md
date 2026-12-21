@@ -24,10 +24,10 @@ A self-hosted, disposable file-sharing gateway and on-demand FFmpeg media proces
 
 ## Key Capabilities
 
-* **Public Direct-Stream Playback (`HTTP 206` Range Requests)**: Anonymous `GET` / `HEAD` requests for media extensions bypass login so external players (e.g. Unity/AVPro players like ProTV and USharpVideo, VLC, or smart TVs) can stream direct URLs immediately whilst directory listings and uploads stay protected.
-* **Proxy-Delegated Dual-Tier Auth (`owner` vs `pub`)**: Authentication is handled entirely by the reverse proxy (Caddy):
-  * **`owner`** (trusted LAN/VPN addresses): Passwordless full upload, move, delete, and folder-policy controls.
-  * **`pub`** (external clients passing Basic auth): Can upload and rename, and can only delete files uploaded from their own IP address (`copyparty-pub-delete.sh` via `xbd` hook + `apply-uaxs-guard.py`).
+* **Public Direct-Stream Playback (`HTTP 206` Range Requests)**: Anonymous get-only (`g: *`) access lets external players (e.g. Unity/AVPro players like ProTV and USharpVideo, VLC, or smart TVs) stream direct media URLs immediately without exposing directory listings or upload controls.
+* **Native Dual-Tier Auth (`owner` vs `pub`)**: Authentication is handled natively by Copyparty using `scrypt`-hashed credentials, `usernames` mode, and persistent `HttpOnly; Secure; SameSite=Strict` session cookies on both LAN and WAN:
+  * **`owner`** (admin login): Full upload, move, delete, and folder-policy controls (with `copyparty-lifetime-policy.sh` additionally requiring a private/VPN source IP as defence in depth).
+  * **`pub`** (shared visitor login): Can upload and rename, and can only delete files uploaded from their own IP address (`copyparty-pub-delete.sh` via `xbd` hook + `apply-uaxs-guard.py`).
 * **Two Optional Background MP4 Wrapping Modes**: Source audio files are kept untouched; optional background FFmpeg hooks write an independent `song.mp4` beside the source:
   * **Instant Stream-Copy MP4 (`convert-avpro`)**: Stream-copies compatible audio straight into a faststart MP4 (`-map 0:a:0 -c:a copy`) with no video track—finishing an hour-long mix in ~1 second for players that accept audio-only MP4 containers (e.g. AVPro on PC & Quest).
   * **Universal Cover-Art MP4 (`convert`)**: Encodes a 1 fps H.264 Constrained Baseline still image (from embedded album artwork or `default_cover.jpg`, scaled to 1920×1080) with 192 kbps AAC-LC audio (`-movflags +faststart`) for strict players requiring both video and AAC tracks (e.g. Unity video players, mobile browsers, and cross-platform streams).
@@ -61,7 +61,7 @@ Copyparty's `up2k` uploader reserves the final filename immediately whilst strea
 * **Self-Healing Runtime Patches**: `apply-uaxs-guard.py` patches `authsrv.py` so `xbd` permission lookups for proxy-injected IdP accounts and internal expiry jobs return no rights instead of raising `KeyError` (HTTP 500). `copyparty-rescan-guard.py` (`ExecStartPre`) guards `up2k.py` so a file disappearing mid-expiry cannot crash the background rescan thread and wedge subsequent uploads.
 
 ### 4. Defence-in-Depth Auth & Client-Side Efficiency
-* **Zero Application-Side Passwords**: Copyparty trusts IdP headers exclusively from the reverse proxy IP (`xff-src`); direct access to port `3923` remains anonymous read-only, preventing header spoofing.
+* **Native Cookie Auth + `g: *` + Proxy-Only Firewall**: Copyparty stores `scrypt`-hashed `username:password` credentials for `owner` and `pub` and enforces login on directory listings even on the LAN, whilst `g: *` keeps direct playback links streamable anonymously. Restricting port `3923` to the reverse proxy IP prevents direct LAN bypasses and `X-Forwarded-For` spoofing, and `copyparty-lifetime-policy.sh` still verifies a private/VPN client IP before allowing `owner` to alter global retention or stitch defaults.
 * **Pre-Upload ID3 Rating Filtering**: `custom_ui.html` parses ID3v2 `POPM` frames directly in the browser so low-rated or unrated tracks are dropped *before* uploading, saving both bandwidth and server disk writes.
 * **Non-Guessable Links & Storage Floor**: Auto-generated mixes use a cryptographically random 6-character suffix (`!Mix-YYYY-MM-DD-xxxxxx`), and `df: 2` reserves free disk headroom so uploads cannot exhaust the root filesystem.
 
@@ -71,7 +71,7 @@ Copyparty's `up2k` uploader reserves the final filename immediately whilst strea
 
 | File | Purpose |
 | :--- | :--- |
-| `copyparty.conf.example` | Sanitised server configuration template (`idp` auth, `e2d`, hooks, `html_head`) |
+| `copyparty.conf.example` | Sanitised server configuration template (native `scrypt` auth, `g: *`, `e2d`, hooks, `html_head`) |
 | `custom_ui.html` | Injected frontend UI (upload options, ID3 rating filter, context menus, progress bar) |
 | `copyparty-vrchat-hook.sh` | Asynchronous FFmpeg hook for MP4 wrapping, container remuxing, and batch stitching |
 | `copyparty-lifetime-policy.sh` | Dynamic folder retention policy, stitch defaults, and live progress endpoint |
@@ -98,14 +98,15 @@ python3 -m venv /opt/copyparty/venv
 ### 2. Deploy Hooks, UI & Config
 1. Copy `copyparty-vrchat-hook.sh`, `copyparty-lifetime-policy.sh`, `copyparty-pub-delete.sh`, `copyparty-pub-lifetime.sh`, `copyparty-prune.sh`, and `copyparty-rescan-guard.py` to `/usr/local/bin/` and mark them executable (`chmod +x`).
 2. Copy `custom_ui.html` and `default_cover.jpg` into your Copyparty working directory (updating paths at the top of the hooks and systemd units if you use a directory other than `/opt/web-apps-private/copyparty`).
-3. Copy `copyparty.conf.example` to `copyparty.conf`, set `site`, `xff-src` (your reverse proxy IP), and `idp-h-key` (shared secret header name with your reverse proxy), and secure with `chmod 600`.
-4. Run `apply-uaxs-guard.py` against your venv's `copyparty/authsrv.py` (re-run after Copyparty upgrades).
-5. Install and enable `copyparty.service`, `copyparty-lifetime.timer`, and `copyparty-prune.timer` in `/etc/systemd/system/`.
+3. Copy `copyparty.conf.example` to `copyparty.conf`, set `site`, `xff-src` (your reverse proxy IP), `ah-salt`, and `scrypt`-hashed `[accounts]` (`printf '%s\n' "owner:<PASSWORD>" | copyparty --ah-alg scrypt --ah-salt <SALT> --ah-gen -`), then secure with `chmod 600`.
+4. Run `apply-uaxs-guard.py` against your venv's `copyparty/authsrv.py` (re-run after Copyparty upgrades—still needed for Copyparty's internal expiry scanner account).
+5. Firewall TCP port `3923` on the media host so only the reverse proxy IP can connect.
+6. Install and enable `copyparty.service`, `copyparty-lifetime.timer`, and `copyparty-prune.timer` in `/etc/systemd/system/`.
 
 ### 3. Reverse Proxy Pattern (Caddy Example)
 ```caddyfile
 media.example.com {
-    # 1. Anonymous direct media playback (supports HTTP 206 Range requests)
+    # 1. Anonymous direct media playback via copyparty's g:* permission (HTTP 206 Range requests)
     @public_media {
         method GET HEAD
         path_regexp (?i)\.(mp3|mp4|m4a|aac|flac|ogg|opus|wav|mkv|webm|mov|avi|m4v|jpg|jpeg|png|gif|webp)$
@@ -114,41 +115,19 @@ media.example.com {
         reverse_proxy <BACKEND_HOST>:3923 {
             header_up Host {host}
             header_up X-Real-IP {remote_host}
-            header_up -Authorization
-            header_up -X-Auth-User
-            header_up -{$MEDIA_IDP_HEADER}
-            @missing status 404
+            # Under g:*, missing files return 403/404; return plain 404 to video players
+            @missing status 403 404
             handle_response @missing {
                 respond "Not found" 404
             }
         }
     }
 
-    # 2. Trusted LAN / VPN clients -> passwordless 'owner'
-    @trusted_client {
-        remote_ip 192.168.0.0/16 10.0.0.0/8 100.64.0.0/10
-    }
-    handle @trusted_client {
-        reverse_proxy <BACKEND_HOST>:3923 {
-            header_up Host {host}
-            header_up X-Real-IP {remote_host}
-            header_up -Authorization
-            header_up X-Auth-User owner
-            header_up {$MEDIA_IDP_HEADER} 1
-        }
-    }
-
-    # 3. External uploaders -> Basic auth mapped to IP-scoped 'pub'
+    # 2. All UI, listings, uploads, and admin actions handled by Copyparty native accounts
     handle {
-        basic_auth {
-            media {$MEDIA_PASS_HASH}
-        }
         reverse_proxy <BACKEND_HOST>:3923 {
             header_up Host {host}
             header_up X-Real-IP {remote_host}
-            header_up -Authorization
-            header_up X-Auth-User pub
-            header_up {$MEDIA_IDP_HEADER} 1
         }
     }
 }

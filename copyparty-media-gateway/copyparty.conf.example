@@ -11,23 +11,27 @@
   # Leave 2 GiB free on this card. The library and the operating system
   # share it, and a full card stops more than uploads.
   df: 2
-  # Caddy is the only login. A home or VPN address is user owner with no
-  # password. Any other address must pass Basic auth and is user pub.
-  # Copyparty trusts the username header from that proxy and does not
-  # keep its own passwords.
-  auth-ord: idp
-  no-bauth
-  idp-h-usr: X-Auth-User
-  idp-h-key: set-this-to-the-header-name-in-caddy-env
-  idp-store: 0
+  # Native Copyparty accounts with persistent cookie login (cppws) on both
+  # LAN and WAN. Generate scrypt hashes in username:password format using:
+  #   printf '%s\n' "owner:<PASSWORD>" | copyparty --ah-alg scrypt --ah-salt <SALT> --ah-gen -
+  usernames
+  bauth-last
+  ah-alg: scrypt
+  ah-salt: replace-with-random-24-char-salt
   # Same window as the volume lifetime, so a public uploader can remove
   # their own file until it expires.
   unpost: 604800
 
+[accounts]
+  owner: +replace-with-scrypt-hash-for-owner-colon-password
+  pub: +replace-with-scrypt-hash-for-pub-colon-password
+
 [/]
   /opt/web-apps-private/copyparty/media-drop
   accs:
-    r: *
+    # Anonymous get-only: direct media URLs stream with HTTP 206 without
+    # exposing directory listings.
+    g: *
     rwmd: pub
     rwmd: owner
     A: owner
