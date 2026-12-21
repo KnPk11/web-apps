@@ -13,6 +13,7 @@ Features:
 """
 
 import os
+import llm_client
 import re
 import json
 import html
@@ -619,31 +620,14 @@ def generate_ai_story(category="finance"):
         "- Output ONLY the story text directly. No title, no thinking process, no draft notes."
     )
 
-    payload = json.dumps({
-        'model': NVIDIA_MODEL,
-        'messages': [
-            {'role': 'system', 'content': 'You are a witty, relatable internet storyteller who writes funny personal mishaps, chaotic work disasters, and degenerate financial blunders. Output ONLY the story text.'},
-            {'role': 'user', 'content': full_prompt}
-        ],
-        'max_tokens': 1500,
-        'temperature': 0.85
-    }).encode('utf-8')
-
-    req = urllib.request.Request(
-        f'{NVIDIA_BASE_URL}/chat/completions',
-        data=payload,
-        headers={
-            'Content-Type': 'application/json',
-            'Authorization': f'Bearer {NVIDIA_API_KEY}',
-            'User-Agent': 'StoryCardsFetcher/1.0'
-        },
-        method='POST'
-    )
-
     try:
-        with urllib.request.urlopen(req, timeout=35) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
-        raw = data['choices'][0]['message']['content'].strip()
+        raw = llm_client.chat(
+            full_prompt,
+            system='You are a witty, relatable internet storyteller who writes funny personal mishaps, chaotic work disasters, and degenerate financial blunders. Output ONLY the story text.',
+            max_tokens=1500, temperature=0.85, timeout=60, pacing_delay=0,
+        )
+        if not raw:
+            raise RuntimeError('no NVIDIA model currently available')
 
         # Clean reasoning if present
         text = raw
@@ -757,31 +741,14 @@ def generate_ai_comment(story_content: str, story_category: str = "general") -> 
     
     prompt = random.choice(comment_prompts)
     
-    payload = json.dumps({
-        'model': NVIDIA_MODEL,
-        'messages': [
-            {'role': 'system', 'content': 'You write authentic Reddit comments. Casual, varied tone, real internet voice. DO NOT output thinking processes, reasoning steps, or meta-explanations (never say "The user wants..." or "Let me think"). Output ONLY the direct comment text, no quotes, no attribution.'},
-            {'role': 'user', 'content': prompt}
-        ],
-        'max_tokens': 200,
-        'temperature': 0.9
-    }).encode('utf-8')
-    
-    req = urllib.request.Request(
-        f'{NVIDIA_BASE_URL}/chat/completions',
-        data=payload,
-        headers={
-            'Content-Type': 'application/json',
-            'Authorization': f'Bearer {NVIDIA_API_KEY}',
-            'User-Agent': 'StoryCardsCommenter/1.0'
-        },
-        method='POST'
-    )
-    
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
-        raw = data['choices'][0]['message']['content'].strip()
+        raw = llm_client.chat(
+            prompt,
+            system='You write authentic Reddit comments. Casual, varied tone, real internet voice. DO NOT output thinking processes, reasoning steps, or meta-explanations (never say "The user wants..." or "Let me think"). Output ONLY the direct comment text, no quotes, no attribution.',
+            max_tokens=200, temperature=0.9, timeout=30, pacing_delay=0,
+        )
+        if not raw:
+            return None, None
         comment = clean_ai_comment(raw)
         if len(comment) >= 20:
             nickname = random.choice(FUNNY_NICKNAMES)
@@ -819,7 +786,22 @@ def maybe_add_ai_comments(story_id: int, story_content: str, category: str):
             save_comment(story_id, nickname, comment)
 
 
+def pending_moderation_count():
+    """Number of stories still waiting for a moderation verdict."""
+    conn = get_db()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM stories WHERE moderated = 0").fetchone()[0]
+    finally:
+        conn.close()
+
+PENDING_RECHECK_SECONDS = 600
+
 def main():
+    """Run one fetch cycle. Returns False if skipped because stories are awaiting moderation."""
+    pending = pending_moderation_count()
+    if pending:
+        print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {pending} stor{'y is' if pending == 1 else 'ies are'} still pending moderation; skipping this fetch.")
+        return False
     print(f"=== StoryCards Fetcher Started [{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ===")
     
     # 1/8 chance to skip Reddit and go straight to AI-generated story (mimicking human style, halved from 1/4)
@@ -887,18 +869,23 @@ def main():
             print("=== Story was identified as duplicate and not saved ===")
     else:
         print("=== Warning: No story could be fetched or generated this cycle ===")
+    return True
 
 if __name__ == '__main__':
     if '--loop' in sys.argv or '--daemon' in sys.argv:
         print(f"=== Starting StoryCards Fetcher Daemon (Lemmy and Hacker News, Reddit paused, 30m-6h) ===")
         sys.stdout.flush()
         while True:
+            ran = True
             try:
-                main()
+                ran = main()
             except Exception as e:
                 print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Error in fetch cycle: {e}")
-            
-            delay_sec = random.randint(1800, 21600) # 30 minutes to 6 hours
+
+            if ran is False:
+                delay_sec = PENDING_RECHECK_SECONDS  # re-check soon; moderation backlog should clear
+            else:
+                delay_sec = random.randint(1800, 21600) # 30 minutes to 6 hours
             delay_hours = delay_sec / 3600.0
             next_run = datetime.now() + timedelta(seconds=delay_sec)
             print(f"Next fetch scheduled in {delay_hours:.2f} hours (approx. {next_run.strftime('%Y-%m-%d %H:%M:%S')})")

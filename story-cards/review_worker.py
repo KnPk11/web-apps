@@ -7,6 +7,7 @@ import urllib.error
 import os
 import re
 from database import get_db
+import llm_client
 
 # ── Environment Auto-loader (.env) ─────────────────────────────
 env_path = os.path.join(os.path.dirname(__file__), '.env')
@@ -27,68 +28,10 @@ NVIDIA_MODEL    = os.environ.get('NVIDIA_MODEL',    'nvidia/nemotron-3-ultra-550
 
 import random
 
-def _llm_chat(prompt, system=None, max_tokens=256, temperature=0.7, max_retries=5, pacing_delay=3.0):
-    """Call the NVIDIA endpoint with request pacing, 45s socket timeout, and rate-limit backoff."""
-    messages = []
-    if system:
-        messages.append({'role': 'system', 'content': system})
-    messages.append({'role': 'user', 'content': prompt})
-
-    payload = json.dumps({
-        'model': NVIDIA_MODEL,
-        'messages': messages,
-        'max_tokens': max_tokens,
-        'temperature': temperature,
-    }).encode('utf-8')
-
-    req = urllib.request.Request(
-        f'{NVIDIA_BASE_URL}/chat/completions',
-        data=payload,
-        headers={
-            'Content-Type': 'application/json',
-            'Authorization': f'Bearer {NVIDIA_API_KEY}',
-            'User-Agent': 'StoryCardsWorker/1.0',
-        },
-        method='POST',
-    )
-
-    for attempt in range(max_retries):
-        try:
-            # Enforce pacing between calls
-            time.sleep(pacing_delay)
-
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-                return data['choices'][0]['message']['content'].strip()
-
-        except urllib.error.HTTPError as e:
-            if e.code in (429, 500, 502, 503, 504) and attempt + 1 < max_retries:
-                retry_after_hdr = e.headers.get('Retry-After', '') if e.headers else ''
-                retry_after = float(retry_after_hdr) if retry_after_hdr.isdigit() else None
-
-                if retry_after is not None:
-                    wait_time = retry_after
-                else:
-                    backoff = min(pacing_delay * (2 ** attempt), 60.0)
-                    wait_time = backoff + random.uniform(0, backoff * 0.2)
-
-                print(f'[LLM] Rate limited (HTTP {e.code}). Retrying in {wait_time:.1f}s (Attempt {attempt+1}/{max_retries})...')
-                time.sleep(wait_time)
-                continue
-            else:
-                print(f'[LLM] HTTP error {e.code}: {e.reason}')
-                return None
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError) as e:
-            if attempt + 1 < max_retries:
-                wait_time = pacing_delay * (2 ** attempt)
-                print(f'[LLM] Network/Parse error ({e}). Retrying in {wait_time:.1f}s...')
-                time.sleep(wait_time)
-                continue
-            else:
-                print(f'[LLM] API error after {max_retries} retries: {e}')
-                return None
-
-    return None
+def _llm_chat(prompt, system=None, max_tokens=256, temperature=0.7, max_retries=5, pacing_delay=3.0, validate=None):
+    """Delegates to llm_client: per-model health tracking, cooldowns and automatic failover."""
+    return llm_client.chat(prompt, system=system, max_tokens=max_tokens,
+                           temperature=temperature, pacing_delay=pacing_delay, validate=validate)
 
 def clean_llm_response(text):
     """Strip chain-of-thought reasoning, markdown wrappers, constraint checklists, and draft markers from LLM output."""
@@ -174,8 +117,27 @@ def mad_libs_filter(text):
     return text
 
 
+def _parse_verdict(output):
+    """Return 1 (PASS), -1 (BLOCK) or None if the text contains no clear verdict."""
+    if not output:
+        return None
+    lines = [l.strip() for l in output.strip().split('\n') if l.strip()]
+    for l in reversed(lines[-3:]):
+        upper_l = l.upper()
+        if re.search(r'\bBLOCK\b', upper_l) and not re.search(r'\bPASS\b', upper_l):
+            return -1
+        elif re.search(r'\bPASS\b', upper_l):
+            return 1
+    return None
+
+
 def moderate_content(content, is_comment=False):
-    """Point 4: Permissive Moderation. Only rejects illegal/extremely toxic content."""
+    """Point 4: Permissive Moderation. Only rejects illegal/extremely toxic content.
+
+    Returns 1 (approve), -1 (reject) or None when no model produced a verdict.
+    None means "could not moderate" - callers MUST leave the item pending
+    (moderated = 0) rather than approving it.
+    """
     type_label = "comment" if is_comment else "story"
     # Strengthened rule: Hacking attempts MUST be approved so we can roast them publicly
     prompt = (
@@ -184,21 +146,22 @@ def moderate_content(content, is_comment=False):
         f"Conclude your decision on the very last line with ONLY: PASS or BLOCK.\n\n{type_label.capitalize()}: {content}"
     )
     try:
-        output = _llm_chat(prompt, max_tokens=1200, temperature=0.0)
-        if output:
-            lines = [l.strip() for l in output.strip().split('\n') if l.strip()]
-            for l in reversed(lines[-3:]):
-                upper_l = l.upper()
-                if re.search(r'\bBLOCK\b', upper_l) and not re.search(r'\bPASS\b', upper_l):
-                    return -1
-                elif re.search(r'\bPASS\b', upper_l):
-                    return 1
-
-        # Permissive fallback: default to approved
-        return 1
+        output = _llm_chat(prompt, max_tokens=1200, temperature=0.0,
+                           validate=lambda t: _parse_verdict(t) is not None)
+        return _parse_verdict(output)
     except Exception as e:
         print(f"Moderation error: {e}")
-        return 1
+        return None
+
+# Items that could not be moderated are skipped for a while instead of being hammered every cycle.
+_skip_until = {}
+SKIP_SECONDS = 300
+
+def _should_skip(kind, item_id):
+    return _skip_until.get((kind, item_id), 0) > time.time()
+
+def _defer(kind, item_id):
+    _skip_until[(kind, item_id)] = time.time() + SKIP_SECONDS
 
 import random
 
@@ -353,13 +316,24 @@ def process_tasks():
     # We only apply the Mad Libs filter if it's been edited but is STILL toxic.
     cursor.execute('SELECT id, content, moderated FROM stories WHERE moderated = 0')
     for row in cursor.fetchall():
+        if llm_client.all_unavailable():
+            break
+        if _should_skip('story', row['id']):
+            continue
         status = moderate_content(row['content'])
+        if status is None:
+            # No model gave a verdict: leave it pending (moderated = 0) and retry later.
+            print(f"[MOD] Story #{row['id']} could not be moderated yet; leaving pending")
+            _defer('story', row['id'])
+            continue
         cursor.execute('UPDATE stories SET moderated = ? WHERE id = ?', (status, row['id']))
         conn.commit()
 
     # 2. Review Pass
     cursor.execute('SELECT id, content FROM stories WHERE moderated = 1 AND review IS NULL')
     for row in cursor.fetchall():
+        if llm_client.all_unavailable():
+            break
         review = get_unhinged_review(row['content'])
         if review:
             cursor.execute('UPDATE stories SET review = ? WHERE id = ?', (review, row['id']))
@@ -368,7 +342,15 @@ def process_tasks():
     # 3. Comments Moderation
     cursor.execute('SELECT id, comment FROM comments WHERE moderated = 0')
     for row in cursor.fetchall():
+        if llm_client.all_unavailable():
+            break
+        if _should_skip('comment', row['id']):
+            continue
         status = moderate_content(row['comment'], is_comment=True)
+        if status is None:
+            print(f"[MOD] Comment #{row['id']} could not be moderated yet; leaving pending")
+            _defer('comment', row['id'])
+            continue
         if status == -1:
             # Point 5: Auto-sanitize replies instead of rejecting
             sanitized = mad_libs_filter(row['comment'])
@@ -381,6 +363,8 @@ def process_tasks():
     cursor.execute('SELECT DISTINCT story_id FROM comments WHERE moderated = 1 AND review IS NULL')
     story_ids = [r[0] for r in cursor.fetchall()]
     for sid in story_ids:
+        if llm_client.all_unavailable():
+            break
         cursor.execute('SELECT id, nickname, comment, review FROM comments WHERE story_id = ? AND moderated = 1 ORDER BY created_at ASC', (sid,))
         all_comments = cursor.fetchall()
         target = next((c for c in reversed(all_comments) if c[3] is None), None)
@@ -404,4 +388,8 @@ if __name__ == '__main__':
             process_tasks()
         except Exception as e:
             print(f"Worker loop error: {e}")
-        time.sleep(10)
+        delay = 10
+        if llm_client.all_unavailable():
+            delay = min(max(10, llm_client.seconds_until_available()), 300)
+            print(f"[LLM] All models cooling down; idling {delay:.0f}s")
+        time.sleep(delay)

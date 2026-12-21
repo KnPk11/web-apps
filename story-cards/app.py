@@ -532,7 +532,10 @@ class StoryHandler(BaseHTTPRequestHandler):
             
             # 2. If STILL rejected, apply Mad Libs (Point 2)
             final_text = new_text
-            if status == -1:
+            if status is None:
+                # No model could moderate it right now: store as pending for the worker to retry.
+                status = 0
+            elif status == -1:
                 final_text = apply_mad_libs(new_text)
                 status = 1 # Force approve after filtering
             
