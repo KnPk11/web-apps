@@ -63,8 +63,7 @@ REDDIT_PAUSED = True
 
 SOURCE_USER_AGENT = 'StoryCardsFetcher/1.0 (personal homelab reader)'
 LEMMY_INSTANCE = 'https://lemmy.world'
-# Local lemmy.world communities. Life boards carry the first-person posts.
-# sysadmin and wallstreetbets are thin and mostly links, so they share the same pass.
+# Lemmy communities across lemmy.world and federated instances.
 LEMMY_COMMUNITIES = [
     ('goodoffmychest', 'lifestory'),
     ('offmychest', 'lifestory'),
@@ -72,8 +71,20 @@ LEMMY_COMMUNITIES = [
     ('aitah', 'lifestory'),
     ('tifu', 'lifestory'),
     ('casualconversation', 'lifestory'),
+    ('casualconversation@piefed.social', 'lifestory'),
+    ('casualconversation@lemm.ee', 'lifestory'),
     ('sysadmin', 'tech'),
+    ('sysadmin@lemmy.ml', 'tech'),
+    ('talesfromtechsupport', 'tech'),
+    ('selfhosted', 'tech'),
+    ('programming@programming.dev', 'tech'),
     ('wallstreetbets', 'finance'),
+    ('wallstreetbets@lemmy.ml', 'finance'),
+    ('crypto@lemmy.ml', 'finance'),
+    ('cryptocurrency@lemmy.ml', 'finance'),
+    ('personalfinance@lemmy.ml', 'finance'),
+    ('investing', 'finance'),
+    ('stocks', 'finance'),
 ]
 HN_API = 'https://hacker-news.firebaseio.com/v0'
 HN_ASK_LOOKAHEAD = 30
@@ -509,7 +520,7 @@ def consider_story(conn, title, body, author, source_timestamp, community, categ
     return author[:25], full_content, source_timestamp, category
 
 def fetch_lemmy_story(target_category="lifestory"):
-    """Read recent posts from lemmy.world communities in this run's category."""
+    """Read recent posts from Lemmy communities (local and federated) in this run's category."""
     communities = [item for item in LEMMY_COMMUNITIES if item[1] == target_category]
     random.shuffle(communities)
     conn = get_db()
@@ -519,7 +530,7 @@ def fetch_lemmy_story(target_category="lifestory"):
                 time.sleep(1.0)
             url = (
                 f"{LEMMY_INSTANCE}/api/v3/post/list?community_name={urllib.parse.quote(name)}"
-                "&sort=New&limit=20&type_=Local"
+                "&sort=New&limit=50&type_=All"
             )
             print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Checking Lemmy !{name} ({url})...")
             try:
@@ -554,10 +565,9 @@ def fetch_lemmy_story(target_category="lifestory"):
 def fetch_hn_story(target_category="lifestory"):
     """Read recent Ask HN posts. Link-only front-page items have no story body.
 
-    Ask HN titles are questions, so they are scored and stored as life stories.
-    Other category cycles do not call this.
+    Used on lifestory and tech cycles; posts are scored and stored under target_category.
     """
-    if target_category != "lifestory":
+    if target_category not in ("lifestory", "tech"):
         return None, None, None, None
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Checking Hacker News Ask ({HN_API}/askstories.json)...")
     try:
@@ -585,9 +595,8 @@ def fetch_hn_story(target_category="lifestory"):
             source_timestamp = ""
             if posted:
                 source_timestamp = datetime.fromtimestamp(posted, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-            # Ask HN titles are questions. Score them as life stories so a question mark
-            # does not throw out a first-person post, and store them as life stories.
-            found = consider_story(conn, title, body, author, source_timestamp, 'hackernews', 'lifestory')
+            # Score and store under target_category so tech runs apply tech filters.
+            found = consider_story(conn, title, body, author, source_timestamp, 'hackernews', target_category)
             if found:
                 nickname, full_content, source_timestamp, got_category = found
                 print(f"Successfully fetched Hacker News story #{story_id} by @{nickname} ({len(full_content)} chars)")
@@ -822,8 +831,8 @@ def main():
     if REDDIT_PAUSED:
         print("Reddit fetching is paused.")
 
-    # Lemmy is limited to this run's category. Ask HN is only a life-story
-    # source, and only when that is the category this run asked for.
+    # Lemmy is limited to this run's category. Ask HN is used for life-story
+    # and tech runs.
     is_ai = 0
     source_ts = None
     nickname, content = None, None
@@ -831,7 +840,7 @@ def main():
         nickname, content, source_ts = fetch_reddit_story(target_category=category)
     elif not force_ai:
         source_order = ['lemmy']
-        if category == 'lifestory':
+        if category in ('lifestory', 'tech'):
             source_order.append('hackernews')
         random.shuffle(source_order)
         print(f"Source order this run: {', then '.join(source_order)}")
