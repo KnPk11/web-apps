@@ -4,6 +4,11 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noarchive, noimageindex">
+    <script>
+        if ('scrollRestoration' in history) {
+            history.scrollRestoration = 'manual';
+        }
+    </script>
     <title>StoryCards - The Unhinged Feed</title>
     <style>
         :root {
@@ -18,16 +23,38 @@
             --mod-accent: #4ade80; /* Bright Green accent */
         }
 
+        html {
+            margin: 0;
+            padding: 0;
+            background-color: var(--bg);
+            overflow-x: hidden;
+        }
+
         body {
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
             background-color: var(--bg);
             color: var(--text);
             margin: 0;
+            padding: 0;
+            width: 100%;
             display: flex;
             flex-direction: column;
             align-items: center;
             height: 100vh;
-            overflow: hidden;
+            height: 100dvh;
+            overflow-x: hidden;
+        }
+
+        @media (hover: hover) and (pointer: fine) {
+            html, body {
+                overflow: hidden;
+            }
+        }
+
+        @media (pointer: coarse) {
+            body {
+                height: 100svh;
+            }
         }
 
         .app-container {
@@ -36,8 +63,10 @@
             display: flex;
             flex-direction: column;
             height: 100%;
+            min-height: 0;
             padding: 20px;
             box-sizing: border-box;
+            overflow: hidden;
         }
 
         .header {
@@ -261,6 +290,7 @@
 
         .feed-container {
             flex-grow: 1;
+            min-height: 0;
             overflow-y: auto;
             padding-right: 10px;
             display: flex;
@@ -2660,6 +2690,59 @@
         }
         window.addEventListener('hashchange', checkUrlHash);
 
+        function setupViewportTopGuard() {
+            const isTextEntryFocused = () => {
+                const el = document.activeElement;
+                if (!el) return false;
+                const tag = el.tagName;
+                return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
+            };
+
+            const isPinchZoomed = () => {
+                return !!(window.visualViewport && window.visualViewport.scale > 1.01);
+            };
+
+            const resetRootScroll = () => {
+                if (isPinchZoomed() || isTextEntryFocused()) return;
+                const root = document.documentElement;
+                const body = document.body;
+                if (window.scrollY !== 0 || window.scrollX !== 0 ||
+                    (root && (root.scrollTop !== 0 || root.scrollLeft !== 0)) ||
+                    (body && (body.scrollTop !== 0 || body.scrollLeft !== 0))) {
+                    window.scrollTo(0, 0);
+                    if (root) {
+                        root.scrollTop = 0;
+                        root.scrollLeft = 0;
+                    }
+                    if (body) {
+                        body.scrollTop = 0;
+                        body.scrollLeft = 0;
+                    }
+                }
+            };
+
+            const scheduleReset = () => {
+                resetRootScroll();
+                requestAnimationFrame(resetRootScroll);
+                setTimeout(resetRootScroll, 60);
+            };
+
+            scheduleReset();
+            window.addEventListener('DOMContentLoaded', scheduleReset, { passive: true });
+            window.addEventListener('load', scheduleReset, { passive: true });
+            window.addEventListener('pageshow', scheduleReset, { passive: true });
+            window.addEventListener('scroll', resetRootScroll, { passive: true });
+            window.addEventListener('resize', scheduleReset, { passive: true });
+            document.addEventListener('focusout', () => {
+                setTimeout(scheduleReset, 80);
+            }, { passive: true });
+            if (window.visualViewport) {
+                window.visualViewport.addEventListener('resize', scheduleReset, { passive: true });
+                window.visualViewport.addEventListener('scroll', resetRootScroll, { passive: true });
+            }
+        }
+
+        setupViewportTopGuard();
         initComposerState();
         updateUserBadge(getStoredNick());
         updateSavedCount();
