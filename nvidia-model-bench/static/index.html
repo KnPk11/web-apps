@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en-GB">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -29,7 +29,10 @@
       <section class="panel picker">
         <div class="panel-head">
           <h2>Models</h2>
-          <span id="modelCount">Loading</span>
+          <div class="head-actions">
+            <span id="modelCount">Loading</span>
+            <button type="button" class="text" id="refreshModelsBtn" title="Refresh live catalogue from NVIDIA Build">Refresh</button>
+          </div>
         </div>
         <input id="modelSearch" class="field" type="search" placeholder="Search models" aria-label="Search models" autocomplete="off" spellcheck="false">
         <div class="chips" id="chips">
@@ -39,9 +42,14 @@
           <button type="button" class="chip" data-filter="code">Code</button>
           <button type="button" class="chip" data-filter="other">Other</button>
         </div>
+        <label class="toggle-dead">
+          <input type="checkbox" id="hideDeadToggle">
+          <span>Hide decommissioned / degraded (<span id="deadCount">0</span>)</span>
+        </label>
         <div class="picker-actions">
           <span id="selectedCount">0 selected</span>
-          <button type="button" class="text" id="selectVisible">Visible</button>
+          <button type="button" class="text" id="selectVisible" title="Select all visible models except decommissioned/degraded ones">Active</button>
+          <button type="button" class="text" id="selectAllRaw" title="Select every visible model including decommissioned ones">All</button>
           <button type="button" class="text" id="selectRecommended">Suggested</button>
           <button type="button" class="text" id="selectNone">Clear</button>
         </div>
@@ -49,11 +57,18 @@
 
         <label class="label" for="prompt">Prompt</label>
         <div class="chips" id="presets">
-          <button type="button" class="chip on" data-prompt="Reply with exactly five words about backups." data-tokens="32">Short</button>
-          <button type="button" class="chip" data-prompt="Write a Python function that returns true when a string is a palindrome. Code only." data-tokens="80">Code</button>
-          <button type="button" class="chip" data-prompt="Which is larger, 3/7 or 5/12? Answer in one sentence." data-tokens="48">Reason</button>
+          <button type="button" class="chip on" data-prompt="Reply with exactly five words about backups." data-tokens="384">Short</button>
+          <button type="button" class="chip" data-prompt="Write a Python function that returns true when a string is a palindrome. Code only." data-tokens="512">Code</button>
+          <button type="button" class="chip" data-prompt="Which is larger, 3/7 or 5/12? Answer in one sentence." data-tokens="512">Reason</button>
         </div>
         <textarea id="prompt" rows="3">Reply with exactly five words about backups.</textarea>
+
+        <span class="label">Pacing mode</span>
+        <div class="chips" id="modes">
+          <button type="button" class="chip on" data-mode="normal">Normal</button>
+          <button type="button" class="chip" data-mode="slow">Slow · safe</button>
+          <button type="button" class="chip" data-mode="fast">Fast</button>
+        </div>
 
         <details class="keybox" id="keyBox">
           <summary>Use a different API key</summary>
@@ -62,7 +77,7 @@
         </details>
 
         <button type="button" class="run" id="runBtn">Run sample</button>
-        <p class="help" id="runNote">One short reply per model, four at a time.</p>
+        <p class="help" id="runNote">Two models at a time (30s timeout) with automatic 429 retry.</p>
       </section>
 
       <section class="panel results">
@@ -96,6 +111,7 @@
           <label class="sort">Sort
             <select id="sort">
               <option value="ttft">First token</option>
+              <option value="answer">Final answer</option>
               <option value="tps">Tokens / second</option>
               <option value="total">Total time</option>
               <option value="name">Name</option>
@@ -103,11 +119,11 @@
           </label>
         </div>
         <div id="resultList" class="result-list">
-          <p class="empty">Pick a few models and run a sample. The time to the first token is the queue plus the model.</p>
+          <p class="empty">Pick a few models and run a sample. Slow mode tests sequentially with 2.2s pacing so NVIDIA rate limits do not skew large sweeps.</p>
         </div>
       </section>
     </div>
-    <p class="foot">Samples run from scratch-pc to integrate.api.nvidia.com. A failed row is that model’s reply, not a guess.</p>
+    <p class="foot">Samples run from scratch-pc to integrate.api.nvidia.com. Models returning 404/410 or 400 DEGRADED are flagged automatically so Active skips dead endpoints.</p>
   </div>
 
   <dialog id="configDialog">

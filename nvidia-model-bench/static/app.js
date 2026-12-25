@@ -1,25 +1,40 @@
 const SUGGESTED = [
-  "nvidia/nemotron-3-ultra-550b-a55b",
-  "google/gemma-4-31b-it",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+  "nvidia/nemotron-3.5-super-vl-120b-a12b",
   "nvidia/nemotron-3.5-lightning-30b-a3b",
-  "openai/gpt-oss-20b",
-  "google/gemma-3-12b-it",
+  "thinkingmachines/inkling-2-mini",
+  "poolside/laguna-xs-2.1",
   "z-ai/glm-5.3-flash",
-  "bigcode/starcoder2-15b",
+  "qwen/qwen4-35b-a3b",
 ];
 
 const HINTS = {
-  "nvidia/nemotron-3-ultra-550b-a55b": "Paper Desk default",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": "Fastest live reasoning",
+  "nvidia/nemotron-3.5-super-vl-120b-a12b": "120B MoE",
+  "nvidia/nemotron-3.5-lightning-30b-a3b": "30B MoE",
+  "poolside/laguna-xs-2.1": "Direct non-thinking chat",
 };
+
+const MODE_NOTES = {
+  normal: "Two models at a time (30s timeout) with automatic 429 retry.",
+  slow: "Sequential (1 at a time, 2.2s gap ≈ 24 RPM, 45s timeout). Safe for testing all models without hitting rate limits.",
+  fast: "Four models at a time (20s timeout) for a quick check of warm endpoints.",
+};
+
+const DEAD_STATES = new Set(["decommissioned", "degraded"]);
 
 const modelList = document.getElementById("modelList");
 const modelSearch = document.getElementById("modelSearch");
 const modelCount = document.getElementById("modelCount");
+const refreshModelsBtn = document.getElementById("refreshModelsBtn");
+const hideDeadToggle = document.getElementById("hideDeadToggle");
+const deadCount = document.getElementById("deadCount");
 const selectedCount = document.getElementById("selectedCount");
 const resultList = document.getElementById("resultList");
 const resultSearch = document.getElementById("resultSearch");
 const sortSelect = document.getElementById("sort");
 const runBtn = document.getElementById("runBtn");
+const runNote = document.getElementById("runNote");
 const runState = document.getElementById("runState");
 const progress = document.getElementById("progress");
 const progressText = document.getElementById("progressText");
@@ -35,11 +50,15 @@ const configNote = document.getElementById("configNote");
 
 let models = [];
 let filter = "all";
+let hideDead = localStorage.getItem("nvbench-hide-dead") === "1";
+hideDeadToggle.checked = hideDead;
 let selected = new Set();
 let results = [];
 let previous = loadHistory();
 let running = false;
-let maxTokens = 32;
+let maxTokens = 384;
+let mode = "normal";
+let userPickedMode = false;
 let serverHasKey = false;
 
 function loadHistory() {
@@ -52,9 +71,11 @@ function loadHistory() {
 }
 
 function saveHistory(rows) {
-  const next = {};
+  const next = { ...previous };
   rows.forEach((row) => {
-    if (row.ttft_ms != null) next[row.model] = { ttft_ms: row.ttft_ms, tps: row.tps, at: Date.now() };
+    if (row.ttft_ms != null) {
+      next[row.model] = { ttft_ms: row.ttft_ms, answer_ms: row.answer_ms, tps: row.tps, at: Date.now() };
+    }
   });
   localStorage.setItem("nvbench-last", JSON.stringify(next));
   previous = next;
@@ -66,30 +87,106 @@ function escapeHtml(value) {
   })[char]);
 }
 
-function visibleModels() {
+function isDeadModel(model) {
+  const st = model && model.health && model.health.state;
+  return Boolean(st && DEAD_STATES.has(st));
+}
+
+function healthBadgeHtml(model) {
+  const h = model && model.health;
+  if (!h || !h.state) return "";
+  if (h.state === "decommissioned") {
+    const code = h.statusCode ? ` · ${h.statusCode}` : "";
+    return `<span class="flag dead" title="${escapeHtml(h.error || "Decommissioned / unprovisioned on NVIDIA Build")}">decommissioned${escapeHtml(code)}</span>`;
+  }
+  if (h.state === "degraded") {
+    return `<span class="flag dead" title="${escapeHtml(h.error || "Upstream NVIDIA function degraded")}">degraded · 400</span>`;
+  }
+  if (h.state === "timeout") {
+    return `<span class="flag slow" title="${escapeHtml(h.error || "Last test timed out in NVIDIA's queue")}">queue timeout</span>`;
+  }
+  if (h.state === "gateway_error") {
+    return `<span class="flag slow" title="${escapeHtml(h.error || "Upstream gateway error")}">gateway ${escapeHtml(h.statusCode || "5xx")}</span>`;
+  }
+  if (h.state === "live") {
+    const ms = h.ttft_ms != null ? ` · ${Math.round(h.ttft_ms)} ms` : "";
+    return `<span class="flag ok" title="Verified responsive">live${escapeHtml(ms)}</span>`;
+  }
+  return "";
+}
+
+function applyResultToModelHealth(res) {
+  if (!res || !res.model) return;
+  const target = models.find((m) => m.id === res.model);
+  if (!target) return;
+  const st = res.healthState || (res.ok ? "live" : "error");
+  if (st === "rate_limited" || st === "auth_error") return;
+  target.health = {
+    state: st,
+    statusCode: res.statusCode,
+    ttft_ms: res.ttft_ms,
+    error: res.error || "",
+    at: Math.floor(Date.now() / 1000),
+  };
+}
+
+function setMode(nextMode, manual = false) {
+  if (!MODE_NOTES[nextMode]) return;
+  mode = nextMode;
+  if (manual) userPickedMode = true;
+  document.querySelectorAll("#modes .chip").forEach((chip) => {
+    chip.classList.toggle("on", chip.dataset.mode === mode);
+  });
+  runNote.textContent = MODE_NOTES[mode];
+}
+
+function syncAutoMode() {
+  if (userPickedMode) return;
+  if (selected.size > 8 && mode !== "slow") {
+    setMode("slow", false);
+  } else if (selected.size <= 8 && mode === "slow") {
+    setMode("normal", false);
+  }
+}
+
+function visibleModels(includeDeadOverride = null) {
   const query = modelSearch.value.trim().toLowerCase();
+  const shouldHideDead = includeDeadOverride === null ? hideDead : !includeDeadOverride;
   return models.filter((model) => {
+    if (shouldHideDead && isDeadModel(model)) return false;
     if (filter !== "all" && model.category !== filter) return false;
     if (!query) return true;
     return model.id.toLowerCase().includes(query) || model.name.toLowerCase().includes(query);
   });
 }
 
-function renderModels() {
-  const rows = visibleModels();
-  modelCount.textContent = `${models.length} live`;
+function updateSelectedSummary() {
   selectedCount.textContent = `${selected.size} selected`;
+  syncAutoMode();
+}
+
+function renderModels() {
+  const totalDead = models.filter(isDeadModel).length;
+  const totalActive = models.length - totalDead;
+  deadCount.textContent = String(totalDead);
+  modelCount.textContent = totalDead ? `${totalActive} active · ${models.length} listed` : `${models.length} listed`;
+  const rows = visibleModels();
+  updateSelectedSummary();
   if (!rows.length) {
     modelList.innerHTML = `<p class="empty">No models match.</p>`;
     return;
   }
   modelList.innerHTML = rows.map((model) => {
-    const hint = HINTS[model.id] ? `<span class="hint">${escapeHtml(HINTS[model.id])}</span>` : "";
-    return `<label class="model">
+    const dead = isDeadModel(model);
+    const hint = HINTS[model.id] && !dead ? `<span class="hint">${escapeHtml(HINTS[model.id])}</span>` : "";
+    const flag = healthBadgeHtml(model);
+    const metaBits = [model.id, model.category];
+    if (model.supports_thinking) metaBits.push("thinking");
+    return `<label class="model${dead ? " is-dead" : ""}">
       <input type="checkbox" value="${escapeHtml(model.id)}" ${selected.has(model.id) ? "checked" : ""}>
       <span>
-        <b>${escapeHtml(model.name)}</b>
-        <small>${escapeHtml(model.id)} · ${escapeHtml(model.category)}</small>
+        <div class="model-title"><b>${escapeHtml(model.name)}</b>${flag}</div>
+        <small>${escapeHtml(metaBits.join(" · "))}</small>
         ${hint}
       </span>
     </label>`;
@@ -97,9 +194,10 @@ function renderModels() {
 }
 
 function pickSuggested() {
-  selected = new Set(SUGGESTED.filter((id) => models.some((model) => model.id === id)).slice(0, 5));
+  const activeModels = models.filter((m) => !isDeadModel(m));
+  selected = new Set(SUGGESTED.filter((id) => activeModels.some((model) => model.id === id)).slice(0, 5));
   if (!selected.size) {
-    models.filter((model) => model.category !== "other").slice(0, 5).forEach((model) => selected.add(model.id));
+    activeModels.filter((model) => model.category !== "other").slice(0, 5).forEach((model) => selected.add(model.id));
   }
 }
 
@@ -120,9 +218,13 @@ function deltaText(modelId, ttft) {
 function ranked() {
   const query = resultSearch.value.trim().toLowerCase();
   const sort = sortSelect.value;
-  const rows = results.filter((row) => !query || row.model.toLowerCase().includes(query));
+  const rows = results.filter((row) => !query || row.model.toLowerCase().includes(query) || (row.error || "").toLowerCase().includes(query));
   const score = (row) => {
     if (!row.ok) return Number.POSITIVE_INFINITY;
+    if (sort === "answer") {
+      const ans = row.answer_ms != null ? row.answer_ms : (row.thinking_only ? Number.POSITIVE_INFINITY - 1 : row.total_ms);
+      return ans == null ? Number.POSITIVE_INFINITY : ans;
+    }
     if (sort === "tps") return row.tps == null ? Number.POSITIVE_INFINITY : -row.tps;
     if (sort === "total") return row.total_ms == null ? Number.POSITIVE_INFINITY : row.total_ms;
     if (sort === "name") return row.model;
@@ -149,11 +251,11 @@ function renderResults() {
     document.getElementById("bestTtftName").textContent = fastest ? fastest.model.split("/").pop() : "";
     document.getElementById("bestTps").textContent = richest ? `${richest.tps}` : "—";
     document.getElementById("bestTpsName").textContent = richest ? richest.model.split("/").pop() : "";
-    document.getElementById("doneCount").textContent = String(results.length);
+    document.getElementById("doneCount").textContent = `${ok.length} / ${results.length}`;
     document.getElementById("failCount").textContent = failed ? `${failed} failed` : "all answered";
   }
   if (!rows.length) {
-    resultList.innerHTML = `<p class="empty">${results.length ? "No results match." : "Pick a few models and run a sample. The time to the first token is the queue plus the model."}</p>`;
+    resultList.innerHTML = `<p class="empty">${results.length ? "No results match." : "Pick a few models and run a sample. Slow mode tests sequentially with 2.2s pacing so NVIDIA rate limits do not skew large sweeps."}</p>`;
     return;
   }
   const bestTtft = fastest ? fastest.ttft_ms : null;
@@ -164,31 +266,65 @@ function renderResults() {
     const tokenNote = row.tokens == null ? "" : `${row.tokens} token${row.tokens === 1 ? "" : "s"}${row.tokens_estimated ? " est." : ""}`;
     const status = row.ok ? "Answered" : (row.error || "Failed");
     const rank = row.ok ? ++place : "";
+    const badges = [];
+    if (row.used_reasoning) {
+      if (row.answer_ms != null) {
+        badges.push(`<span class="badge">thinking · answer at ${Math.round(row.answer_ms)} ms</span>`);
+      } else {
+        badges.push(`<span class="badge warn">thinking only</span>`);
+      }
+    }
+    if (row.healthState === "decommissioned") {
+      badges.push(`<span class="badge dead">decommissioned</span>`);
+    } else if (row.healthState === "degraded") {
+      badges.push(`<span class="badge dead">degraded</span>`);
+    }
+    if (row.retries > 0) {
+      badges.push(`<span class="badge warn">retried ×${row.retries}</span>`);
+    }
     return `<article class="result${row.ok ? "" : " fail"}">
       <header>
         <span class="rank">${rank}</span>
         <div>
           <b>${escapeHtml(name)}</b>
           <div class="id">${escapeHtml(row.model)}</div>
-          ${deltaText(row.model, row.ttft_ms)}
+          <div class="meta-line">${deltaText(row.model, row.ttft_ms)}${badges.join("")}</div>
         </div>
         <div class="metric${row.ttft_ms == null ? " bad" : ""}"><b>${metric(row.ttft_ms, " ms")}</b><span>first token</span></div>
         <div class="metric"><b>${metric(row.tps)}</b><span>tokens/s</span></div>
-        <div class="metric"><b>${metric(row.total_ms, " ms")}</b><span>${escapeHtml(tokenNote || status)}</span></div>
+        <div class="metric"><b>${metric(row.total_ms, " ms")}</b><span>${escapeHtml(tokenNote || (row.ok ? "Answered" : `HTTP ${row.statusCode || "timeout"}`))}</span></div>
       </header>
       ${row.ok && width ? `<div class="bar"><span style="width:${width}%"></span></div>` : ""}
       ${row.snippet ? `<p class="snippet">${escapeHtml(row.snippet)}</p>` : ""}
-      ${!row.ok ? `<p class="snippet">${escapeHtml(status)}</p>` : ""}
+      ${!row.ok ? `<p class="snippet err-text">${escapeHtml(status)}</p>` : ""}
     </article>`;
   }).join("");
 }
 
-async function loadModels() {
-  const response = await fetch("/api/models", { cache: "no-store" });
-  const data = await response.json();
-  models = data.models || [];
-  pickSuggested();
-  renderModels();
+async function loadModels(force = false) {
+  refreshModelsBtn.disabled = true;
+  modelCount.textContent = force ? "Refreshing…" : "Loading";
+  try {
+    const response = force
+      ? await fetch("/api/models", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ apiKey: apiKey.value.trim() }),
+        })
+      : await fetch("/api/models", { cache: "no-store" });
+    const data = await response.json();
+    models = data.models || [];
+    if (!force || !selected.size) {
+      pickSuggested();
+    } else {
+      const valid = new Set(models.map((m) => m.id));
+      selected = new Set(Array.from(selected).filter((id) => valid.has(id)));
+      if (!selected.size) pickSuggested();
+    }
+    renderModels();
+  } finally {
+    refreshModelsBtn.disabled = false;
+  }
 }
 
 async function loadStatus() {
@@ -212,7 +348,19 @@ modelList.addEventListener("change", (event) => {
   if (box.type !== "checkbox") return;
   if (box.checked) selected.add(box.value);
   else selected.delete(box.value);
-  selectedCount.textContent = `${selected.size} selected`;
+  updateSelectedSummary();
+});
+
+hideDeadToggle.addEventListener("change", () => {
+  hideDead = hideDeadToggle.checked;
+  localStorage.setItem("nvbench-hide-dead", hideDead ? "1" : "0");
+  renderModels();
+});
+
+refreshModelsBtn.addEventListener("click", () => {
+  loadModels(true).catch(() => {
+    modelCount.textContent = "Refresh failed";
+  });
 });
 
 modelSearch.addEventListener("input", renderModels);
@@ -231,16 +379,26 @@ document.getElementById("presets").addEventListener("click", (event) => {
   const chip = event.target.closest(".chip");
   if (!chip) return;
   promptBox.value = chip.dataset.prompt;
-  maxTokens = Number(chip.dataset.tokens) || 48;
+  maxTokens = Number(chip.dataset.tokens) || 384;
   document.querySelectorAll("#presets .chip").forEach((item) => item.classList.toggle("on", item === chip));
+});
+
+document.getElementById("modes").addEventListener("click", (event) => {
+  const chip = event.target.closest(".chip");
+  if (!chip || !chip.dataset.mode) return;
+  setMode(chip.dataset.mode, true);
 });
 
 promptBox.addEventListener("input", () => {
   document.querySelectorAll("#presets .chip").forEach((item) => item.classList.remove("on"));
-  maxTokens = promptBox.value.length > 180 ? 80 : 48;
+  maxTokens = promptBox.value.length > 180 ? 512 : 384;
 });
 
 document.getElementById("selectVisible").addEventListener("click", () => {
+  visibleModels().filter((model) => !isDeadModel(model)).forEach((model) => selected.add(model.id));
+  renderModels();
+});
+document.getElementById("selectAllRaw").addEventListener("click", () => {
   visibleModels().forEach((model) => selected.add(model.id));
   renderModels();
 });
@@ -282,8 +440,10 @@ runBtn.addEventListener("click", async () => {
   meters.hidden = true;
   progress.hidden = false;
   progressBar.style.width = "4%";
-  progressText.textContent = `Testing ${chosen.length}`;
-  runState.textContent = "Running";
+  const modeLabel = mode === "slow" ? "Slow mode" : (mode === "fast" ? "Fast mode" : "Normal mode");
+  progressText.textContent = `Testing ${chosen.length} (${modeLabel})`;
+  runState.textContent = `Running · ${modeLabel}`;
+  let doneSoFar = 0;
   try {
     const response = await fetch("/api/probe", {
       method: "POST",
@@ -292,6 +452,7 @@ runBtn.addEventListener("click", async () => {
         models: chosen,
         prompt: promptBox.value.trim(),
         maxTokens,
+        mode,
         apiKey: apiKey.value.trim(),
       }),
     });
@@ -309,16 +470,24 @@ runBtn.addEventListener("click", async () => {
         const line = part.split("\n").find((item) => item.startsWith("data:"));
         if (!line) return;
         const event = JSON.parse(line.slice(5).trim());
+        if (event.type === "testing" && event.model) {
+          const shortName = event.model.split("/").pop();
+          progressText.textContent = `${doneSoFar} of ${event.total} back · testing ${shortName}…`;
+        }
         if (event.type === "result" && event.result) {
+          doneSoFar = event.done;
           results.push(event.result);
+          applyResultToModelHealth(event.result);
           progressText.textContent = `${event.done} of ${event.total} back`;
           progressBar.style.width = `${Math.round((event.done / event.total) * 100)}%`;
+          renderModels();
           renderResults();
         }
-        if (event.type === "end") runState.textContent = `Finished ${event.timestamp || ""}`.trim();
+        if (event.type === "end") runState.textContent = `Finished ${event.timestamp || ""} (${modeLabel})`.trim();
       });
     }
     saveHistory(results);
+    renderModels();
     renderResults();
   } catch (error) {
     runState.textContent = "The sample did not finish.";
@@ -331,7 +500,13 @@ runBtn.addEventListener("click", async () => {
 });
 
 document.getElementById("configBtn").addEventListener("click", async () => {
-  const chosen = Array.from(selected);
+  const responsiveSelected = results.filter((r) => r.ok).map((r) => r.model);
+  const chosen = responsiveSelected.length
+    ? responsiveSelected
+    : Array.from(selected).filter((id) => {
+        const m = models.find((item) => item.id === id);
+        return !isDeadModel(m);
+      });
   configCode.textContent = "Building…";
   configDialog.showModal();
   const response = await fetch("/api/opencode-config", {
@@ -340,7 +515,9 @@ document.getElementById("configBtn").addEventListener("click", async () => {
     body: JSON.stringify({ models: chosen }),
   });
   const data = await response.json();
-  configNote.textContent = data.note || configNote.textContent;
+  configNote.textContent = responsiveSelected.length
+    ? `Built from the ${responsiveSelected.length} responsive model(s) in your last run. ${data.note || ""}`.trim()
+    : (data.note || configNote.textContent);
   configCode.textContent = JSON.stringify(data.config, null, 2);
 });
 
@@ -361,6 +538,6 @@ loadStatus().catch(() => {
   keyState.textContent = "Could not read the key status.";
 });
 loadModels().catch(() => {
-  modelCount.textContent = "Catalog failed";
+  modelCount.textContent = "Catalogue failed";
   modelList.innerHTML = `<p class="empty">The model list did not load.</p>`;
 });
