@@ -1,20 +1,3 @@
-const SUGGESTED = [
-  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-  "nvidia/nemotron-3.5-super-vl-120b-a12b",
-  "nvidia/nemotron-3.5-lightning-30b-a3b",
-  "thinkingmachines/inkling-2-mini",
-  "poolside/laguna-xs-2.1",
-  "z-ai/glm-5.3-flash",
-  "qwen/qwen4-35b-a3b",
-];
-
-const HINTS = {
-  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": "Fastest live reasoning",
-  "nvidia/nemotron-3.5-super-vl-120b-a12b": "120B MoE",
-  "nvidia/nemotron-3.5-lightning-30b-a3b": "30B MoE",
-  "poolside/laguna-xs-2.1": "Direct non-thinking chat",
-};
-
 const MODE_NOTES = {
   normal: "Two models at a time (30s timeout) with automatic 429 retry.",
   slow: "Sequential (1 at a time, 2.2s gap ≈ 24 RPM, 45s timeout). Safe for testing all models without hitting rate limits.",
@@ -94,7 +77,10 @@ function isDeadModel(model) {
 
 function healthBadgeHtml(model) {
   const h = model && model.health;
-  if (!h || !h.state) return "";
+  if (!h || !h.state) {
+    const anyTested = models.some((m) => m.health && m.health.state);
+    return anyTested ? `<span class="flag ok" title="Newly listed in NVIDIA Build and not yet tested">new · untested</span>` : "";
+  }
   if (h.state === "decommissioned") {
     const code = h.statusCode ? ` · ${h.statusCode}` : "";
     return `<span class="flag dead" title="${escapeHtml(h.error || "Decommissioned / unprovisioned on NVIDIA Build")}">decommissioned${escapeHtml(code)}</span>`;
@@ -178,7 +164,6 @@ function renderModels() {
   }
   modelList.innerHTML = rows.map((model) => {
     const dead = isDeadModel(model);
-    const hint = HINTS[model.id] && !dead ? `<span class="hint">${escapeHtml(HINTS[model.id])}</span>` : "";
     const flag = healthBadgeHtml(model);
     const metaBits = [model.id, model.category];
     if (model.supports_thinking) metaBits.push("thinking");
@@ -187,18 +172,27 @@ function renderModels() {
       <span>
         <div class="model-title"><b>${escapeHtml(model.name)}</b>${flag}</div>
         <small>${escapeHtml(metaBits.join(" · "))}</small>
-        ${hint}
       </span>
     </label>`;
   }).join("");
 }
 
 function pickSuggested() {
-  const activeModels = models.filter((m) => !isDeadModel(m));
-  selected = new Set(SUGGESTED.filter((id) => activeModels.some((model) => model.id === id)).slice(0, 5));
-  if (!selected.size) {
-    activeModels.filter((model) => model.category !== "other").slice(0, 5).forEach((model) => selected.add(model.id));
+  const candidates = models.filter((m) => !isDeadModel(m) && m.category !== "other");
+  const pool = candidates.length ? candidates : models.filter((m) => !isDeadModel(m));
+  const live = pool
+    .filter((m) => m.health && m.health.state === "live")
+    .sort((a, b) => (a.health.ttft_ms ?? 1e9) - (b.health.ttft_ms ?? 1e9));
+  const untested = pool.filter((m) => !m.health || !m.health.state);
+  const rest = pool.filter((m) => m.health && m.health.state && m.health.state !== "live");
+
+  const picks = [];
+  untested.slice(0, live.length ? 2 : 5).forEach((m) => picks.push(m.id));
+  for (const m of [...live, ...untested.slice(2), ...rest]) {
+    if (picks.length >= 5) break;
+    if (!picks.includes(m.id)) picks.push(m.id);
   }
+  selected = new Set(picks);
 }
 
 function metric(value, suffix) {
