@@ -64,19 +64,19 @@
             flex-direction: column;
             height: 100%;
             min-height: 0;
-            padding: 20px;
+            padding: 14px 20px 20px 20px;
             box-sizing: border-box;
             overflow: hidden;
         }
 
         .header {
             text-align: center;
-            padding: 10px 0;
+            padding: 4px 0 10px 0;
             flex-shrink: 0;
             display: flex;
             flex-direction: column;
             align-items: center;
-            gap: 5px;
+            gap: 3px;
         }
 
         .user-badge {
@@ -103,12 +103,18 @@
             -webkit-text-fill-color: transparent;
         }
 
+        .header-subtitle {
+            margin: 2px 0 0 0;
+            font-size: 0.92em;
+        }
+
         .submit-section {
+            position: relative;
             background: rgba(30, 41, 59, 0.5);
             backdrop-filter: blur(10px);
-            padding: 15px;
+            padding: 12px;
             border-radius: 16px;
-            margin-bottom: 20px;
+            margin-bottom: 14px;
             border: 1px solid rgba(255,255,255,0.1);
             flex-shrink: 0;
             box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
@@ -200,23 +206,20 @@
             color: #0f172a;
         }
 
-        .composer-top-row {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 8px;
-        }
-
         .composer-close-btn {
             background: transparent;
             border: none;
             color: var(--text-dim);
-            font-size: 1.1em;
+            font-size: 0.95em;
             cursor: pointer;
-            padding: 2px 8px;
+            width: 22px;
+            height: 22px;
+            padding: 0;
             border-radius: 6px;
             transition: all 0.2s;
-            margin-left: auto;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             line-height: 1;
         }
 
@@ -227,8 +230,10 @@
 
         .composer-actions {
             display: flex;
-            gap: 8px;
-            align-items: center;
+            flex-direction: column;
+            justify-content: space-between;
+            align-items: flex-end;
+            gap: 4px;
         }
 
         .composer-cancel-btn {
@@ -254,13 +259,13 @@
             background: var(--accent);
             color: #0f172a;
             border: none;
-            padding: 10px 20px;
+            padding: 0 18px;
             border-radius: 8px;
             cursor: pointer;
             font-weight: bold;
             transition: transform 0.2s, background 0.2s;
             flex-shrink: 0;
-            height: 40px;
+            height: 38px;
         }
 
         .composer-submit-btn:hover {
@@ -272,7 +277,7 @@
             display: flex;
             gap: 10px;
             margin-bottom: 0;
-            align-items: flex-end;
+            align-items: stretch;
         }
 
         .submit-section textarea {
@@ -285,7 +290,7 @@
             box-sizing: border-box;
             font-size: 0.95em;
             resize: vertical;
-            min-height: 60px;
+            min-height: 64px;
         }
 
         .feed-container {
@@ -322,6 +327,8 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
             margin-bottom: 15px;
             font-size: 0.9em;
         }
@@ -653,7 +660,18 @@
             .composer-actions {
                 width: 100%;
                 display: flex;
+                flex-direction: row;
+                align-items: center;
                 gap: 8px;
+            }
+            .submit-section textarea {
+                padding-right: 32px;
+            }
+            .composer-close-btn {
+                position: absolute;
+                top: 16px;
+                right: 16px;
+                z-index: 2;
             }
             .composer-cancel-btn {
                 display: inline-flex;
@@ -1186,10 +1204,13 @@
             background: rgba(255, 255, 255, 0.05);
             border: 1px solid rgba(255, 255, 255, 0.12);
             color: var(--text-dim);
-            padding: 3px 9px;
+            height: 24px;
+            box-sizing: border-box;
+            padding: 0 9px;
             border-radius: 6px;
             font-size: 0.8em;
             font-weight: 700;
+            line-height: 1;
             cursor: pointer;
             transition: all 0.2s;
             display: inline-flex;
@@ -1224,15 +1245,18 @@
             background: rgba(255, 255, 255, 0.05);
             border: 1px solid rgba(255, 255, 255, 0.12);
             color: var(--text-dim);
-            padding: 3px 9px;
+            height: 24px;
+            box-sizing: border-box;
+            padding: 0 8px;
             border-radius: 6px;
             font-size: 0.8em;
             font-weight: 600;
+            line-height: 1;
             cursor: pointer;
             transition: all 0.2s;
             display: inline-flex;
             align-items: center;
-            gap: 5px;
+            justify-content: center;
         }
 
         .bookmark-btn:hover {
@@ -1248,6 +1272,61 @@
             background: rgba(34, 211, 238, 0.2);
             font-weight: 700;
             box-shadow: 0 0 10px rgba(34, 211, 238, 0.3);
+        }
+
+        .share-btn {
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: var(--text-dim);
+            height: 24px;
+            box-sizing: border-box;
+            padding: 0 8px;
+            border-radius: 6px;
+            font-size: 0.8em;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            line-height: 1;
+        }
+
+        .bookmark-icon,
+        .share-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            line-height: 0;
+        }
+
+        .share-btn:hover {
+            border-color: var(--accent);
+            color: var(--accent);
+            background: rgba(34, 211, 238, 0.1);
+            transform: translateY(-1px);
+        }
+
+        .share-btn.copied {
+            border-color: var(--mod-accent);
+            color: var(--mod-accent);
+            background: rgba(74, 222, 128, 0.18);
+            box-shadow: 0 0 10px rgba(74, 222, 128, 0.25);
+        }
+
+        .story-card.is-shared-focus {
+            border-color: rgba(34, 211, 238, 0.35);
+            box-shadow: 0 10px 30px -5px rgba(34, 211, 238, 0.15);
+        }
+
+        .archive-filter-banner.story-filter-banner {
+            background: linear-gradient(135deg, rgba(8, 51, 68, 0.65) 0%, rgba(30, 41, 59, 0.85) 100%);
+            border-color: var(--accent);
+        }
+
+        .archive-filter-banner.story-filter-banner .banner-subtitle {
+            color: var(--accent);
         }
 
         /* Reel Lazy Loading & Footer Styles */
@@ -1355,15 +1434,12 @@
 
             <!-- Expanded Composer Form -->
             <div class="composer-expanded" id="composer-expanded">
-                <div class="composer-top-row">
-                    <div id="nick-display" class="user-badge" style="display: none; align-self: flex-start; width: fit-content; margin-bottom: 0;" onclick="changeNickname()"></div>
-                    <button type="button" class="composer-close-btn" onclick="collapseComposer()" title="Collapse composer" aria-label="Collapse composer">✕</button>
-                </div>
                 <div class="submit-grid">
-                    <div style="flex: 1; display: flex; flex-direction: column; gap: 8px;">
+                    <div style="flex: 1; display: flex; flex-direction: column;">
                         <textarea id="content" rows="2" placeholder="What happened today?" maxlength="10000"></textarea>
                     </div>
                     <div class="composer-actions">
+                        <button type="button" class="composer-close-btn" onclick="collapseComposer()" title="Collapse composer" aria-label="Collapse composer">✕</button>
                         <button type="button" class="composer-cancel-btn" onclick="collapseComposer()">Cancel</button>
                         <button type="button" class="composer-submit-btn" onclick="submitStory()">Post Story</button>
                     </div>
@@ -1443,6 +1519,17 @@
             <button class="banner-clear-btn" onclick="clearDateFilter()">✕ Show All Stories</button>
         </div>
 
+        <div id="story-filter-banner" class="archive-filter-banner story-filter-banner" style="display: none;">
+            <div class="banner-left">
+                <span class="banner-icon">🔗</span>
+                <div class="banner-text">
+                    <span class="banner-title" id="story-banner-title">Shared Story</span>
+                    <span class="banner-subtitle" id="story-banner-subtitle">Viewing direct link</span>
+                </div>
+            </div>
+            <button class="banner-clear-btn" onclick="clearStoryFilter()">✕ Show All Stories</button>
+        </div>
+
         <div id="saved-tools-bar" style="display: none; justify-content: space-between; align-items: center; margin-bottom: 12px; padding: 8px 14px; background: rgba(30, 41, 59, 0.6); border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.08); font-size: 0.85em; flex-wrap: wrap; gap: 8px;">
             <div style="display: flex; align-items: center; gap: 8px; color: var(--text-dim);">
                 <span>☁️</span>
@@ -1488,6 +1575,8 @@
         let calYear = new Date().getFullYear();
         let calMonth = new Date().getMonth();
         let selectedArchiveDate = null;
+        let selectedStoryId = null;
+        const shareFeedbackTimers = {};
         let currentFeedTab = 'latest'; // 'latest' | 'top' | 'saved'
 
         // Local Storage Helpers for Bookmarks & Upvotes
@@ -1516,6 +1605,9 @@
         }
 
         function setFeedTab(tab) {
+            if (selectedStoryId !== null) {
+                clearStoryFilter({ reload: false });
+            }
             currentFeedTab = tab;
             document.querySelectorAll('.feed-tab').forEach(el => el.classList.remove('active'));
             const activeEl = document.getElementById(`tab-${tab}`);
@@ -1523,6 +1615,138 @@
             const savedBar = document.getElementById('saved-tools-bar');
             if (savedBar) savedBar.style.display = tab === 'saved' ? 'flex' : 'none';
             loadStoriesBatch({ reset: true });
+        }
+
+        function bookmarkIconSvg(isBookmarked = false) {
+            const fill = isBookmarked ? 'currentColor' : 'none';
+            return `<svg width="13" height="13" viewBox="0 0 24 24" fill="${fill}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>`;
+        }
+
+        function shareIconSvg() {
+            return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>';
+        }
+
+        function checkIconSvg() {
+            return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+        }
+
+        function getStoryShareUrl(storyId) {
+            const url = new URL(window.location.href);
+            url.search = '';
+            url.hash = '';
+            url.searchParams.set('story', String(storyId));
+            return url.toString();
+        }
+
+        async function copyTextToClipboard(text) {
+            if (navigator.clipboard && window.isSecureContext) {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    return true;
+                } catch (e) {
+                    // Fall through to legacy textarea fallback
+                }
+            }
+            const textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.setAttribute('readonly', '');
+            textarea.style.position = 'fixed';
+            textarea.style.top = '0';
+            textarea.style.left = '-9999px';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            let ok = false;
+            try {
+                textarea.focus({ preventScroll: true });
+                textarea.select();
+                ok = document.execCommand('copy');
+            } catch (e) {
+                ok = false;
+            } finally {
+                document.body.removeChild(textarea);
+            }
+            return ok;
+        }
+
+        function showShareCopiedFeedback(storyId) {
+            const btn = document.getElementById(`share-btn-${storyId}`);
+            if (!btn) return;
+            const iconEl = btn.querySelector('.share-icon');
+            const feedbackEl = btn.querySelector('.share-feedback');
+            btn.classList.add('copied');
+            if (iconEl) iconEl.innerHTML = checkIconSvg();
+            if (feedbackEl) feedbackEl.style.display = 'inline';
+            if (shareFeedbackTimers[storyId]) {
+                clearTimeout(shareFeedbackTimers[storyId]);
+            }
+            shareFeedbackTimers[storyId] = setTimeout(() => {
+                btn.classList.remove('copied');
+                if (iconEl) iconEl.innerHTML = shareIconSvg();
+                if (feedbackEl) feedbackEl.style.display = 'none';
+                delete shareFeedbackTimers[storyId];
+            }, 1800);
+        }
+
+        async function shareStory(storyId) {
+            const url = getStoryShareUrl(storyId);
+            const story = allStoriesCache.find(s => s.id === storyId);
+            const isCoarsePointer = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+
+            if (isCoarsePointer && typeof navigator.share === 'function') {
+                try {
+                    await navigator.share({
+                        title: story ? `StoryCards — @${story.nickname}` : 'StoryCards',
+                        url
+                    });
+                    return;
+                } catch (err) {
+                    if (err && err.name === 'AbortError') return;
+                    // Fall through to clipboard copy on non-cancel errors
+                }
+            }
+
+            const ok = await copyTextToClipboard(url);
+            if (ok) {
+                showShareCopiedFeedback(storyId);
+            } else {
+                window.prompt('Copy link to this story:', url);
+            }
+        }
+
+        function updateStoryFilterBanner(story) {
+            const banner = document.getElementById('story-filter-banner');
+            const titleEl = document.getElementById('story-banner-title');
+            const subtitleEl = document.getElementById('story-banner-subtitle');
+            if (!banner || selectedStoryId === null) return;
+            if (titleEl) {
+                titleEl.innerText = story ? `Shared Story by @${story.nickname}` : 'Shared Story';
+            }
+            if (subtitleEl) {
+                subtitleEl.innerText = `Story #${selectedStoryId} • Direct link`;
+            }
+            banner.style.display = 'flex';
+        }
+
+        function clearStoryFilter({ reload = true } = {}) {
+            selectedStoryId = null;
+            const banner = document.getElementById('story-filter-banner');
+            if (banner) banner.style.display = 'none';
+            const url = new URL(window.location.href);
+            let changed = false;
+            if (url.searchParams.has('story')) {
+                url.searchParams.delete('story');
+                changed = true;
+            }
+            if (url.hash && /^#story=\d+$/i.test(url.hash)) {
+                url.hash = '';
+                changed = true;
+            }
+            if (changed) {
+                history.replaceState(null, '', url.pathname + url.search + url.hash);
+            }
+            if (reload) {
+                loadStoriesBatch({ reset: true });
+            }
         }
 
         async function toggleBookmark(storyId) {
@@ -1540,12 +1764,12 @@
             if (card) {
                 const btn = card.querySelector('.bookmark-btn');
                 if (btn) {
+                    const label = isNowSaved ? 'Remove bookmark' : 'Bookmark story';
                     btn.classList.toggle('bookmarked', isNowSaved);
-                    btn.title = isNowSaved ? 'Remove bookmark' : 'Bookmark story';
+                    btn.title = label;
+                    btn.setAttribute('aria-label', label);
                     const icon = btn.querySelector('.bookmark-icon');
-                    const text = btn.querySelector('.bookmark-text');
-                    if (icon) icon.innerText = isNowSaved ? '🔖' : '📑';
-                    if (text) text.innerText = isNowSaved ? 'Saved' : 'Save';
+                    if (icon) icon.innerHTML = bookmarkIconSvg(isNowSaved);
                 }
                 // In saved tab, smoothly remove card when unbookmarked
                 if (currentFeedTab === 'saved' && !isNowSaved) {
@@ -1615,10 +1839,9 @@
                             if (btn && !btn.classList.contains('bookmarked')) {
                                 btn.classList.add('bookmarked');
                                 btn.title = 'Remove bookmark';
+                                btn.setAttribute('aria-label', 'Remove bookmark');
                                 const icon = btn.querySelector('.bookmark-icon');
-                                const text = btn.querySelector('.bookmark-text');
-                                if (icon) icon.innerText = '🔖';
-                                if (text) text.innerText = 'Saved';
+                                if (icon) icon.innerHTML = bookmarkIconSvg(true);
                             }
                         }
                     });
@@ -1924,6 +2147,9 @@
         }
 
         function selectArchiveDate(dateKey) {
+            if (selectedStoryId !== null) {
+                clearStoryFilter({ reload: false });
+            }
             selectedArchiveDate = dateKey;
             if (window.location.hash !== `#archive=${dateKey}`) {
                 window.location.hash = `archive=${dateKey}`;
@@ -1963,11 +2189,18 @@
 
             const emptyMsg = document.createElement('div');
             emptyMsg.className = 'empty-archive-state';
-            if (currentFeedTab === 'saved') {
+            if (selectedStoryId) {
+                emptyMsg.innerHTML = `
+                    <div style="font-size: 2em; margin-bottom: 10px;">🔍</div>
+                    <div style="font-weight: 700; margin-bottom: 6px;">Shared story not found</div>
+                    <div style="font-size: 0.85em; color: var(--text-dim); margin-bottom: 15px;">Story #${selectedStoryId} may have been deleted or does not exist.</div>
+                    <button class="cal-quick-btn" onclick="clearStoryFilter()">Browse Live Feed</button>
+                `;
+            } else if (currentFeedTab === 'saved') {
                 emptyMsg.innerHTML = `
                     <div style="font-size: 2em; margin-bottom: 10px;">🔖</div>
                     <div style="font-weight: 700; margin-bottom: 6px;">No saved stories yet</div>
-                    <div style="font-size: 0.85em; color: var(--text-dim); margin-bottom: 15px;">Click the 🔖 button on any story card to bookmark your favourites and revisit them here.</div>
+                    <div style="font-size: 0.85em; color: var(--text-dim); margin-bottom: 15px;">Click the bookmark button on any story card to bookmark your favourites and revisit them here.</div>
                     <button class="cal-quick-btn" onclick="setFeedTab('latest')">Browse Live Feed</button>
                 `;
             } else if (selectedArchiveDate) {
@@ -1990,9 +2223,10 @@
         function renderStory(story, myNick, prepend = false) {
             const feed = document.getElementById('feed');
             const footer = document.getElementById('reel-footer');
+            const isSharedFocus = selectedStoryId === story.id;
             const card = document.createElement('div');
             card.id = `story-card-${story.id}`;
-            card.className = `story-card`;
+            card.className = isSharedFocus ? 'story-card is-shared-focus' : 'story-card';
             
             const isToxic = story.moderated === -1;
             const isPending = story.moderated === 0;
@@ -2012,11 +2246,11 @@
                 <div class="story-body-container ${isPending && !isMine ? 'is-pending' : ''}" 
                      ${isPending && !isMine ? `onclick="this.classList.toggle('revealed')"` : ''}>
                     ${isPending && !isMine ? '<div class="pending-overlay">Click to Reveal (Pending Mod)</div>' : ''}
-                    <div class="story-body ${needsTruncation ? 'collapsed' : ''}" id="story-text-${story.id}">${story.content}</div>
+                    <div class="story-body ${needsTruncation && !isSharedFocus ? 'collapsed' : ''}" id="story-text-${story.id}">${story.content}</div>
                 </div>`;
             
             if (needsTruncation) {
-                contentHtml += `<a class="show-more-link" id="expand-btn-${story.id}" onclick="toggleExpand(${story.id})">show all</a>`;
+                contentHtml += `<a class="show-more-link" id="expand-btn-${story.id}" onclick="toggleExpand(${story.id})">${isSharedFocus ? 'show less' : 'show all'}</a>`;
             }
 
             if (isToxic) {
@@ -2047,15 +2281,18 @@
                                 </svg>
                             </span>
                         ` : ''}
-                        ${story.can_delete ? deleteIconButton('story', story.id) : ''}
                         <button class="upvote-btn ${isVoted ? 'voted' : ''}" id="upvote-btn-${story.id}" onclick="toggleUpvote(${story.id})" title="${isVoted ? 'Remove upvote' : 'Upvote story'}">
                             <span class="upvote-arrow">▲</span>
                             <span class="upvote-count" id="upvote-count-${story.id}">${upvotesCount}</span>
                         </button>
-                        <button class="bookmark-btn ${isBookmarked ? 'bookmarked' : ''}" onclick="toggleBookmark(${story.id})" title="${isBookmarked ? 'Remove bookmark' : 'Bookmark story'}">
-                            <span class="bookmark-icon">${isBookmarked ? '🔖' : '📑'}</span>
-                            <span class="bookmark-text">${isBookmarked ? 'Saved' : 'Save'}</span>
+                        <button type="button" class="bookmark-btn ${isBookmarked ? 'bookmarked' : ''}" onclick="toggleBookmark(${story.id})" title="${isBookmarked ? 'Remove bookmark' : 'Bookmark story'}" aria-label="${isBookmarked ? 'Remove bookmark' : 'Bookmark story'}">
+                            <span class="bookmark-icon">${bookmarkIconSvg(isBookmarked)}</span>
                         </button>
+                        <button type="button" class="share-btn" id="share-btn-${story.id}" onclick="shareStory(${story.id})" title="Share link to story" aria-label="Share link to story">
+                            <span class="share-icon">${shareIconSvg()}</span>
+                            <span class="share-feedback" style="display: none;">Copied</span>
+                        </button>
+                        ${story.can_delete ? deleteIconButton('story', story.id) : ''}
                         <span class="timestamp" title="${fullTooltip}">${timestamp}</span>
                     </div>
                 </div>
@@ -2063,8 +2300,8 @@
                 ${story.moderated === 1 && story.review && story.review !== 'SKIPPED' ? `
                     <div class="roast-bubble">
                         <div class="roast-label">Moderator Review</div>
-                        <div class="roast-text ${story.review && story.review.length > 300 ? 'collapsed' : ''}" id="review-text-${story.id}">"${story.review}"</div>
-                        ${story.review && story.review.length > 300 ? `<a class="roast-show-more-link" id="review-expand-btn-${story.id}" onclick="toggleReviewExpand(${story.id})">show all</a>` : ''}
+                        <div class="roast-text ${story.review && story.review.length > 300 && !isSharedFocus ? 'collapsed' : ''}" id="review-text-${story.id}">"${story.review}"</div>
+                        ${story.review && story.review.length > 300 ? `<a class="roast-show-more-link" id="review-expand-btn-${story.id}" onclick="toggleReviewExpand(${story.id})">${isSharedFocus ? 'show less' : 'show all'}</a>` : ''}
                     </div>
                 ` : ''}
                 <div class="comments-section">
@@ -2196,7 +2433,7 @@
             if (loadMoreBtn) loadMoreBtn.style.display = 'none';
             if (endMsg) endMsg.style.display = 'none';
 
-            if (currentFeedTab === 'saved') {
+            if (!selectedStoryId && currentFeedTab === 'saved') {
                 const savedIds = getSavedStoryIds();
                 if (savedIds.length === 0) {
                     renderEmptyReelState();
@@ -2212,11 +2449,15 @@
                 params.set('limit', PAGE_SIZE);
                 params.set('offset', currentOffset);
                 params.set('sort', currentFeedTab === 'top' ? 'top' : 'latest');
-                if (selectedArchiveDate) {
-                    params.set('date', selectedArchiveDate);
-                }
-                if (currentFeedTab === 'saved') {
-                    params.set('ids', getSavedStoryIds().join(','));
+                if (selectedStoryId !== null) {
+                    params.set('ids', String(selectedStoryId));
+                } else {
+                    if (selectedArchiveDate) {
+                        params.set('date', selectedArchiveDate);
+                    }
+                    if (currentFeedTab === 'saved') {
+                        params.set('ids', getSavedStoryIds().join(','));
+                    }
                 }
 
                 const res = await fetch('/api/stories?' + params.toString());
@@ -2243,7 +2484,10 @@
 
                 currentOffset += newStories.length;
 
-                if (newStories.length < PAGE_SIZE || (totalAvailableStories > 0 && currentOffset >= totalAvailableStories)) {
+                if (selectedStoryId !== null) {
+                    hasMoreStories = false;
+                    updateStoryFilterBanner(newStories[0] || null);
+                } else if (newStories.length < PAGE_SIZE || (totalAvailableStories > 0 && currentOffset >= totalAvailableStories)) {
                     hasMoreStories = false;
                 }
 
@@ -2254,7 +2498,7 @@
                     hasMoreStories = false;
                 } else if (hasMoreStories) {
                     if (loadMoreBtn) loadMoreBtn.style.display = 'inline-block';
-                } else {
+                } else if (!selectedStoryId) {
                     if (endMsg) {
                         endMsg.style.display = 'flex';
                         const countSpan = document.getElementById('reel-end-count');
@@ -2363,7 +2607,7 @@
 
         async function pollVisibleStories() {
             if (isLoadingMore) return;
-            if (currentFeedTab === 'saved') {
+            if (!selectedStoryId && currentFeedTab === 'saved') {
                 updateSavedCount();
                 return;
             }
@@ -2374,7 +2618,8 @@
                 params.set('limit', countToFetch);
                 params.set('offset', 0);
                 params.set('sort', currentFeedTab === 'top' ? 'top' : 'latest');
-                if (selectedArchiveDate) params.set('date', selectedArchiveDate);
+                if (selectedStoryId !== null) params.set('ids', String(selectedStoryId));
+                else if (selectedArchiveDate) params.set('date', selectedArchiveDate);
 
                 const res = await fetch('/api/stories?' + params.toString());
                 if (!res.ok) return;
@@ -2382,8 +2627,8 @@
                 const stories = await res.json();
                 const myNick = getStoredNick();
 
-                // If on latest feed without date filter, check if a new story was posted at the top
-                if (currentFeedTab === 'latest' && !selectedArchiveDate && stories.length > 0) {
+                // If on latest feed without date or shared-story filter, check if a new story was posted at the top
+                if (currentFeedTab === 'latest' && !selectedArchiveDate && !selectedStoryId && stories.length > 0) {
                     const topStory = stories[0];
                     if (!loadedStoryIds.has(topStory.id)) {
                         loadedStoryIds.add(topStory.id);
@@ -2473,6 +2718,7 @@
         function updateUserBadge(nick) {
             const el = document.getElementById('nick-display');
             const barText = document.getElementById('composer-bar-text');
+            const textarea = document.getElementById('content');
             if (nick && nick.trim() !== "") {
                 if (el) {
                     el.innerText = `Posting as @${nick}`;
@@ -2483,9 +2729,13 @@
                 if (barText) {
                     barText.innerText = `Share a story, @${nick}...`;
                 }
+                if (textarea) {
+                    textarea.placeholder = `What happened today? (Posting as @${nick})`;
+                }
             } else {
                 if (el) el.style.display = 'none';
                 if (barText) barText.innerText = 'Share a story or fail...';
+                if (textarea) textarea.placeholder = 'What happened today?';
             }
         }
 
@@ -2510,12 +2760,8 @@
         function initComposerState() {
             const section = document.getElementById('submit-section');
             if (!section) return;
-            // On mobile devices / smaller screens, default to collapsed to maximise feed viewport
-            if (window.innerWidth <= 600) {
-                section.classList.add('is-collapsed');
-            } else {
-                section.classList.remove('is-collapsed');
-            }
+            // Always start collapsed on load/refresh to keep the feed prominent
+            section.classList.add('is-collapsed');
         }
 
         function toggleExpand(id) {
@@ -2587,9 +2833,9 @@
             });
             if (res.ok) { 
                 document.getElementById('content').value = ''; 
-                // Auto-collapse on mobile after posting
-                if (window.innerWidth <= 600) {
-                    collapseComposer();
+                collapseComposer();
+                if (selectedStoryId !== null) {
+                    clearStoryFilter({ reload: false });
                 }
                 selectedArchiveDate = null;
                 const banner = document.getElementById('archive-filter-banner');
@@ -2671,24 +2917,78 @@
             }
         }
 
-        function checkUrlHash() {
-            const hash = window.location.hash;
-            const match = hash.match(/archive=(\d{4}-\d{2}-\d{2})/);
-            if (match) {
-                const dateKey = match[1];
+        function syncUrlFilters({ initial = false } = {}) {
+            const urlParams = new URLSearchParams(window.location.search);
+            const hash = window.location.hash || '';
+            const queryStory = urlParams.get('story');
+            const hashStoryMatch = hash.match(/^#story=(\d+)$/i);
+            const rawStoryId = (queryStory && /^\d+$/.test(queryStory))
+                ? queryStory
+                : (hashStoryMatch ? hashStoryMatch[1] : null);
+            const parsedStoryId = rawStoryId ? parseInt(rawStoryId, 10) : null;
+
+            if (parsedStoryId && parsedStoryId > 0) {
+                const prevStoryId = selectedStoryId;
+                if (selectedArchiveDate !== null) {
+                    selectedArchiveDate = null;
+                    const archiveBanner = document.getElementById('archive-filter-banner');
+                    if (archiveBanner) archiveBanner.style.display = 'none';
+                    renderCalendar();
+                }
+                selectedStoryId = parsedStoryId;
+                updateStoryFilterBanner(allStoriesCache.find(s => s.id === parsedStoryId) || null);
+                if (!initial && prevStoryId !== parsedStoryId) {
+                    loadStoriesBatch({ reset: true });
+                }
+                return;
+            }
+
+            const archiveMatch = hash.match(/archive=(\d{4}-\d{2}-\d{2})/);
+            if (archiveMatch) {
+                const dateKey = archiveMatch[1];
+                if (selectedStoryId !== null) {
+                    selectedStoryId = null;
+                    const storyBanner = document.getElementById('story-filter-banner');
+                    if (storyBanner) storyBanner.style.display = 'none';
+                }
                 const parts = dateKey.split('-');
                 calYear = parseInt(parts[0], 10);
                 calMonth = parseInt(parts[1], 10) - 1;
-                selectArchiveDate(dateKey);
+                selectedArchiveDate = dateKey;
+                const archiveBanner = document.getElementById('archive-filter-banner');
+                const dateEl = document.getElementById('filter-banner-date');
+                const countEl = document.getElementById('filter-banner-count');
+                if (archiveBanner && dateEl && countEl) {
+                    const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+                    dateEl.innerText = d.toLocaleDateString('en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+                    const count = calendarCountsCache[dateKey] || 0;
+                    countEl.innerText = `${count} stor${count === 1 ? 'y' : 'ies'} archived`;
+                    archiveBanner.style.display = 'flex';
+                }
+                renderCalendar();
                 const drawer = document.getElementById('calendar-drawer');
                 if (drawer && !drawer.classList.contains('open')) {
                     toggleCalendar();
                 }
-            } else if (selectedArchiveDate) {
-                clearDateFilter();
+                if (!initial) {
+                    loadStoriesBatch({ reset: true });
+                }
+                return;
+            }
+
+            if (!initial && (selectedStoryId !== null || selectedArchiveDate !== null)) {
+                selectedStoryId = null;
+                selectedArchiveDate = null;
+                const storyBanner = document.getElementById('story-filter-banner');
+                if (storyBanner) storyBanner.style.display = 'none';
+                const archiveBanner = document.getElementById('archive-filter-banner');
+                if (archiveBanner) archiveBanner.style.display = 'none';
+                renderCalendar();
+                loadStoriesBatch({ reset: true });
             }
         }
-        window.addEventListener('hashchange', checkUrlHash);
+        window.addEventListener('hashchange', () => syncUrlFilters());
+        window.addEventListener('popstate', () => syncUrlFilters());
 
         function setupViewportTopGuard() {
             const isTextEntryFocused = () => {
@@ -2751,9 +3051,8 @@
         fetchCalendarStats();
         setupReelObserver();
         setupSmoothWheelScroll();
-        loadStoriesBatch({ reset: true }).then(() => {
-            checkUrlHash();
-        });
+        syncUrlFilters({ initial: true });
+        loadStoriesBatch({ reset: true });
         fetchLatestPodcast();
         setInterval(pollVisibleStories, 3000);
         setInterval(fetchLatestPodcast, 10000);

@@ -132,7 +132,7 @@ ADVICE_QUESTION_PATTERNS = [
     r'^(what is your|what are your|tell me about|what was your|has anyone|anyone else|cmv:|change my view|unpopular opinion:?|discussion:?|question:?|poll:?)\b'
 ]
 
-FUNNY_NICKNAMES = [
+LEGACY_AI_NICKNAMES = {
     "SarcasticPenguin", "CaptainUnderpants", "ExistentialCucumber",
     "AngryPotato", "DepressedUnicorn", "ProfessionalIdiot",
     "CaffeineAddict42", "CryingInTheClub", "LordOfTheSocks",
@@ -140,8 +140,81 @@ FUNNY_NICKNAMES = [
     "CursedWithGoodLooks", "ProfessionalOverthinker",
     "TiredOfThisShit", "AccidentallyFamous", "CryingInTheShower",
     "EmotionalSupportGoblin", "CursedWithCharm", "ProfessionalMenace",
-    "ConsoleCowboy", "BashCatastrophe", "ProductionSlayer"
+    "ConsoleCowboy", "BashCatastrophe", "ProductionSlayer",
+}
+
+FUNNY_NICKNAMES = [
+    # Everyday quirky & dry internet handles
+    "lukewarm_lasagne",
+    "kettle_just_boiled",
+    "soggy_digestive",
+    "two_badgers_in_a_coat",
+    "ToastButterSideDown",
+    "biscuit_tin_sewing_kit",
+    "stale_jaffa_cake",
+    "oatmilk_skeptic",
+    "greggs_connoisseur",
+    "bin_day_panic",
+    "damp_sock_energy",
+    "left_on_read_2019",
+    "velcro_wallet_flex",
+    "fridge_light_tester",
+    "burnt_garlic_bread",
+    "mildly_feral_nan",
+    "pigeon_with_a_plan",
+    "raccoon_in_hi_vis",
+    "loud_chewer_hater",
+    "send_snacks_pls",
+    "quietly_unhinged",
+    "3am_ceiling_starer",
+    "spite_fuelled",
+    "not_a_morning_person",
+    "wrong_supermarket",
+    "umbrellas_hate_me",
+    "lost_my_keys_again",
+    "awkward_wave_back",
+    # Realistic forum / throwaway / casual handles
+    "davefromaccounting",
+    "kev_from_it",
+    "throwaway_8472",
+    "definitely_not_dave",
+    "probably_fine_94",
+    "just_here_for_roasts",
+    "lurker_since_2016",
+    "forgot_my_old_login",
+    "coffee_ring_stain",
+    "secondhand_ikea",
+    "sunday_scaries_hq",
+    "spare_aa_battery",
+    "unpaid_intern_vibes",
+    "forklift_certified99",
+    "mothman_apologist",
+    "tarmac_enthusiast",
+    # Quirky tech / homelab / office handles
+    "wrong_ssh_window",
+    "yaml_indent_victim",
+    "ctrl_z_my_life",
+    "duct_tape_sysadmin",
+    "hdmi_port_3",
+    "404_sleep_missing",
+    "git_blame_magnet",
+    "works_on_my_toaster",
+    "friday_5pm_deploy",
+    "lost_my_2fa_backup",
+    "sudo_make_tea",
+    "feral_spreadsheet",
+    # Quirky finance / impulse / degenerate handles
+    "buy_high_cry_low",
+    "margin_called_twice",
+    "overdrawn_octopus",
+    "not_financial_advice",
+    "penny_stock_prophet",
+    "ramen_budget_era",
+    "impulse_bidder",
+    "receipt_in_the_bag",
 ]
+
+ALL_AI_NICKNAMES = {n.lower() for n in FUNNY_NICKNAMES} | {n.lower() for n in LEGACY_AI_NICKNAMES}
 
 FINANCIAL_FALLBACK_PROMPTS = [
     "Write a hilarious, self-deprecating first-person confession about losing a huge sum of money or life savings on a terribly thought-out stock options play or meme crypto investment.",
@@ -173,6 +246,31 @@ def get_db():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def pick_story_nickname(conn=None) -> str:
+    """Pick a quirky AI handle while avoiding names used on recent stories."""
+    recent_lower = set()
+    close_after = False
+    try:
+        db_conn = conn if conn is not None else get_db()
+        if conn is None:
+            close_after = True
+        rows = db_conn.execute(
+            "SELECT nickname FROM stories ORDER BY id DESC LIMIT 15"
+        ).fetchall()
+        recent_lower = {(r[0] or "").strip().lower() for r in rows if r[0]}
+    except Exception:
+        recent_lower = set()
+    finally:
+        if close_after:
+            try:
+                db_conn.close()
+            except Exception:
+                pass
+
+    candidates = [n for n in FUNNY_NICKNAMES if n.lower() not in recent_lower]
+    return random.choice(candidates if candidates else FUNNY_NICKNAMES)
 
 def normalise_title(text: str) -> str:
     """Strip emojis, markdown, punctuation, and extra whitespace for fuzzy matching."""
@@ -209,7 +307,7 @@ def is_story_duplicate(conn, title: str, full_content: str, author: str = None, 
                 return True
 
     # Layer 1: Same poster username history check (all-time, no LIMIT)
-    if author and author not in FUNNY_NICKNAMES and author.lower() != 'anon':
+    if author and author.lower() not in ALL_AI_NICKNAMES and author.lower() != 'anon':
         author_stories = cur.execute(
             "SELECT id, content FROM stories WHERE nickname = ? OR nickname = ? ORDER BY id DESC",
             (author, author[:25])
@@ -424,7 +522,7 @@ def fetch_reddit_story(target_category="finance"):
                     author_el = entry.find('atom:author/atom:name', ns)
                     author = author_el.text.replace('/u/', '').strip() if author_el is not None else "anon"
                     if author.lower() in ['automoderator', 'reddit', 'deleted']:
-                        author = random.choice(FUNNY_NICKNAMES)
+                        author = pick_story_nickname(conn)
 
                     published_el = entry.find('atom:published', ns)
                     if published_el is None or not published_el.text:
@@ -548,7 +646,7 @@ def fetch_lemmy_story(target_category="lifestory"):
                 body = clean_reddit_text(post.get('body') or '')
                 author = (creator.get('name') or 'anon').strip() or 'anon'
                 if author.lower() in ('automoderator', 'deleted', 'mod'):
-                    author = random.choice(FUNNY_NICKNAMES)
+                    author = pick_story_nickname(conn)
                 found = consider_story(
                     conn, title, body, author,
                     (post.get('published') or '').strip(),
@@ -648,7 +746,7 @@ def generate_ai_story(category="finance"):
         text = re.sub(r'^(Story|Draft|Attempt\s*\d*):?\s*', '', text, flags=re.I).strip('"\' ')
 
         if len(text) >= 200:
-            nickname = random.choice(FUNNY_NICKNAMES)
+            nickname = pick_story_nickname()
             print(f"Generated fallback AI story ({len(text)} chars) as @{nickname} [Category: {category}]")
             return nickname, text
     except Exception as e:
@@ -735,64 +833,251 @@ def clean_ai_comment(raw: str) -> str:
     return text
 
 
-def generate_ai_comment(story_content: str, story_category: str = "general") -> tuple[str, str]:
-    """Generate a realistic Reddit-style comment for a story."""
+COMMENT_STOPWORDS = {
+    'about', 'after', 'again', 'been', 'being', 'could', 'doing', 'from',
+    'have', 'here', 'honestly', 'into', 'just', 'like', 'more', 'much',
+    'only', 'over', 'really', 'same', 'some', 'such', 'than', 'that',
+    'their', 'them', 'then', 'there', 'these', 'they', 'thing', 'things',
+    'this', 'very', 'want', 'were', 'what', 'when', 'where', 'which',
+    'while', 'with', 'would', 'your',
+}
+
+COMMENT_ANGLES = [
+    "Write a single deadpan observation about one specific detail in this story. Dry humour, under 280 chars.",
+    "Write a brief, relatable 'something like this happened to me' parallel without hijacking the thread. Under 280 chars.",
+    "Write a playfully sceptical comment questioning one suspiciously convenient part of the story. Under 280 chars.",
+    "Write a pointed follow-up question asking what happened immediately after the main moment. Under 280 chars.",
+    "Write a casual 2am scrolling comment showing understated solidarity. Lowercase is fine. Under 280 chars.",
+    "Zoom in on a minor background detail or side character in the story that everyone else overlooked. Under 280 chars.",
+    "Gently roast the exact turning-point blunder in the story without sounding preachy or lecturing. Under 280 chars.",
+    "Offer a short, pragmatic insider take from someone who has seen this exact mess unfold before. Under 280 chars.",
+]
+
+
+def _normalise_comment_text(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = re.sub(r'[^\w\s]', ' ', text.lower())
+    return ' '.join(cleaned.split())
+
+
+def is_comment_repetitive(candidate: str, existing_comments: list[str]) -> bool:
+    """Return True if a candidate AI comment closely mirrors an existing comment on the story."""
+    norm_cand = _normalise_comment_text(candidate)
+    if not norm_cand or not existing_comments:
+        return False
+
+    cand_words = norm_cand.split()
+    cand_content = {
+        w for w in re.findall(r'\b[a-z]{4,}\b', norm_cand)
+        if w not in COMMENT_STOPWORDS
+    }
+
+    for existing in existing_comments:
+        norm_ext = _normalise_comment_text(existing)
+        if not norm_ext:
+            continue
+        if norm_cand == norm_ext:
+            return True
+
+        ext_words = norm_ext.split()
+        if len(cand_words) >= 4 and len(ext_words) >= 4 and cand_words[:3] == ext_words[:3]:
+            return True
+
+        if SequenceMatcher(None, norm_cand, norm_ext).ratio() >= 0.52:
+            return True
+
+        ext_content = {
+            w for w in re.findall(r'\b[a-z]{4,}\b', norm_ext)
+            if w not in COMMENT_STOPWORDS
+        }
+        if len(cand_content) >= 4 and len(ext_content) >= 4:
+            overlap = len(cand_content & ext_content) / max(len(cand_content | ext_content), 1)
+            if overlap >= 0.42:
+                return True
+
+        if len(norm_cand) >= 32 and norm_cand[:32] in norm_ext:
+            return True
+        if len(norm_ext) >= 32 and norm_ext[:32] in norm_cand:
+            return True
+
+    return False
+
+
+def get_story_comment_state(story_id: int, db_path: str = DB_PATH) -> tuple[set[str], list[str]]:
+    """Return (excluded_nicknames_lower, existing_comment_texts) for a story."""
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        story_row = conn.execute(
+            "SELECT nickname FROM stories WHERE id = ?", (story_id,)
+        ).fetchone()
+        excluded = set()
+        if story_row and story_row['nickname']:
+            excluded.add(story_row['nickname'].strip().lower())
+
+        comment_rows = conn.execute(
+            "SELECT nickname, comment FROM comments WHERE story_id = ? ORDER BY id ASC",
+            (story_id,)
+        ).fetchall()
+        existing_comments = []
+        for row in comment_rows:
+            if row['nickname']:
+                excluded.add(row['nickname'].strip().lower())
+            if row['comment']:
+                existing_comments.append(row['comment'])
+        return excluded, existing_comments
+    finally:
+        conn.close()
+
+
+def pick_comment_nickname(excluded_lower: set[str]) -> str | None:
+    """Pick a random AI nickname that has not posted the story or commented on it yet."""
+    candidates = [n for n in FUNNY_NICKNAMES if n.lower() not in excluded_lower]
+    if not candidates:
+        return None
+    return random.choice(candidates)
+
+
+def generate_ai_comment(
+    story_content: str,
+    story_category: str = "general",
+    excluded_nicknames: set[str] | None = None,
+    existing_comments: list[str] | None = None,
+    angle: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Generate a distinct, realistic forum-style top-level comment for a story."""
     if not NVIDIA_API_KEY:
         return None, None
-    
-    comment_prompts = [
-        f"Write a single Reddit-style comment reacting to this story. Be conversational, use internet slang naturally, maybe ask a follow-up question or share a similar experience. Keep it under 300 chars.\n\nStory: {story_content[:500]}",
-        f"Write a funny, slightly cynical Reddit comment on this story. Sound like a real person scrolling at 2am. Under 300 chars.\n\nStory: {story_content[:500]}",
-        f"Write a supportive or 'been there' style Reddit comment. Casual, lowercase ok, abbreviations fine. Under 300 chars.\n\nStory: {story_content[:500]}",
-        f"Write a skeptical 'this sounds fake but ok' Reddit comment. Under 300 chars.\n\nStory: {story_content[:500]}",
-        f"Write a Reddit comment that adds a relevant detail or asks 'what happened next?' Under 300 chars.\n\nStory: {story_content[:500]}",
+
+    excluded = {n.lower() for n in (excluded_nicknames or set())}
+    existing = list(existing_comments or [])
+    nickname = pick_comment_nickname(excluded)
+    if not nickname:
+        return None, None
+
+    chosen_angle = angle or random.choice(COMMENT_ANGLES)
+    prompt_parts = [
+        chosen_angle,
+        "You are a brand-new, independent commenter replying directly to the original story — NOT replying to another comment.",
+        f"\nStory:\n{story_content[:700]}",
     ]
-    
-    prompt = random.choice(comment_prompts)
-    
+    if existing:
+        prior_lines = "\n".join(f"- {c[:240]}" for c in existing[-5:])
+        prompt_parts.append(
+            "\nComments already on this post (do NOT agree with, reply to, quote, or repeat these jokes/points/openers; "
+            "never start with 'Honestly same', 'Came here to say this', 'This.', or 'Agreed'):\n"
+            f"{prior_lines}"
+        )
+    prompt = "\n".join(prompt_parts)
+
     try:
         raw = llm_client.chat(
             prompt,
-            system='You write authentic Reddit comments. Casual, varied tone, real internet voice. DO NOT output thinking processes, reasoning steps, or meta-explanations (never say "The user wants..." or "Let me think"). Output ONLY the direct comment text, no quotes, no attribution.',
+            system=(
+                'You write authentic, distinct internet forum comments directly on a story. '
+                'Casual, varied voice. Never repeat previous comments and never pretend to be a previous commenter. '
+                'DO NOT output thinking processes, reasoning steps, or meta-explanations. '
+                'Output ONLY the direct comment text, no quotes, no attribution.'
+            ),
             max_tokens=200, temperature=0.9, timeout=30, pacing_delay=0,
         )
         if not raw:
             return None, None
         comment = clean_ai_comment(raw)
-        if len(comment) >= 20:
-            nickname = random.choice(FUNNY_NICKNAMES)
-            return nickname, comment
+        # Strip orphan agreement openers when leaving a standalone top-level comment
+        comment = re.sub(
+            r'^(?:honestly\s+same[.,!:\s-]*|same\s+here[.,!:\s-]*|agreed[.,!:\s-]*|came\s+here\s+to\s+say\s+this[.,!:\s-]*)',
+            '',
+            comment,
+            flags=re.IGNORECASE,
+        ).strip()
+        if len(comment) < 20:
+            return None, None
+        if is_comment_repetitive(comment, existing):
+            print(f"Rejected repetitive AI comment candidate: '{comment[:60]}...'")
+            return None, None
+        return nickname, comment
     except Exception as e:
         print(f"AI comment generation error: {e}")
-    
+
     return None, None
 
 
-def save_comment(story_id: int, nickname: str, comment: str):
-    """Save a comment to the database."""
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute("""
-        INSERT INTO comments (story_id, nickname, comment, moderated)
-        VALUES (?, ?, ?, 1)
-    """, (story_id, nickname, comment))
-    conn.commit()
-    conn.close()
-    print(f"Saved AI comment by @{nickname} on story #{story_id}")
+def save_comment(story_id: int, nickname: str, comment: str, db_path: str = DB_PATH) -> bool:
+    """Save an AI comment only if the nickname and text are unique on this story."""
+    norm_nick = (nickname or "").strip().lower()
+    if not norm_nick or not comment or not comment.strip():
+        return False
+
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        story_row = conn.execute(
+            "SELECT nickname FROM stories WHERE id = ?", (story_id,)
+        ).fetchone()
+        if story_row is None:
+            print(f"Skipping AI comment: story #{story_id} not found")
+            return False
+
+        story_author = (story_row['nickname'] or "").strip().lower()
+        if norm_nick == story_author:
+            print(f"Skipping AI comment by @{nickname} on story #{story_id}: matches story author")
+            return False
+
+        existing_rows = conn.execute(
+            "SELECT nickname, comment FROM comments WHERE story_id = ? ORDER BY id ASC",
+            (story_id,)
+        ).fetchall()
+        existing_nicks = {(r['nickname'] or "").strip().lower() for r in existing_rows}
+        if norm_nick in existing_nicks:
+            print(f"Skipping duplicate AI comment by @{nickname} on story #{story_id}: already commented")
+            return False
+
+        existing_texts = [r['comment'] for r in existing_rows if r['comment']]
+        if is_comment_repetitive(comment, existing_texts):
+            print(f"Skipping repetitive AI comment by @{nickname} on story #{story_id}")
+            return False
+
+        conn.execute(
+            """
+            INSERT INTO comments (story_id, nickname, comment, moderated)
+            VALUES (?, ?, ?, 1)
+            """,
+            (story_id, nickname, comment.strip()),
+        )
+        conn.commit()
+        print(f"Saved AI comment by @{nickname} on story #{story_id}")
+        return True
+    finally:
+        conn.close()
 
 
 def maybe_add_ai_comments(story_id: int, story_content: str, category: str):
-    """With some probability, add 1-3 AI comments to a newly posted story."""
+    """With some probability, add 1-3 distinct AI comments by unique users to a new story."""
     # 60% chance to add comments
     if random.random() > 0.6:
         return
-    
+
     num_comments = random.randint(1, 3)
+    angle_queue = random.sample(COMMENT_ANGLES, k=len(COMMENT_ANGLES))
+
     for _ in range(num_comments):
         time.sleep(random.uniform(0.5, 2.0))  # Stagger them
-        nickname, comment = generate_ai_comment(story_content, category)
-        if nickname and comment:
-            save_comment(story_id, nickname, comment)
+        excluded_lower, existing_comments = get_story_comment_state(story_id)
+        for _attempt in range(2):
+            if not angle_queue:
+                break
+            angle = angle_queue.pop(0)
+            nickname, comment = generate_ai_comment(
+                story_content,
+                category,
+                excluded_nicknames=excluded_lower,
+                existing_comments=existing_comments,
+                angle=angle,
+            )
+            if nickname and comment and save_comment(story_id, nickname, comment):
+                break
 
 
 def pending_moderation_count():
